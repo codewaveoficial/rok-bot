@@ -682,12 +682,16 @@ class TaskContext:
         from src.vision.locator import Roi
 
         roi = Roi(0.0, 0.75, 0.16, 0.88)
-        match = self.find_ui(shot, ["search"], roi=roi)
-        if match is not None and float(match.score) >= 0.75:
-            cx, cy = match.center
-            ny = cy / float(shot.shape[0])
-            if 0.75 <= ny <= 0.88:
-                return int(cx), int(cy)
+        # Preferir template dedicado search_lupa; legado: "search"
+        for name in ("search_lupa", "search"):
+            if not self.matcher.has_template(name):
+                continue
+            match = self.find_ui(shot, [name], roi=roi)
+            if match is not None and float(match.score) >= 0.75:
+                cx, cy = match.center
+                ny = cy / float(shot.shape[0])
+                if 0.75 <= ny <= 0.88:
+                    return int(cx), int(cy)
 
         hit = self.find_auto(shot, ActionKind.SEARCH_HUD)
         if hit is not None and hit.score >= 0.75:

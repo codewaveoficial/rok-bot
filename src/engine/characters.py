@@ -31,6 +31,8 @@ def ensure_characters(instance_cfg: dict[str, Any]) -> list[dict[str, Any]]:
         fallback["train_tiers"] = deepcopy(instance_cfg.get("train_tiers") or {})
     if instance_cfg.get("train_tier_points"):
         fallback["train_tier_points"] = deepcopy(instance_cfg.get("train_tier_points") or [])
+    if instance_cfg.get("gather_queues"):
+        fallback["gather_queues"] = deepcopy(instance_cfg.get("gather_queues") or [])
     instance_cfg["characters"] = [fallback]
     instance_cfg.setdefault("switch_characters", False)
     instance_cfg.setdefault("loops_per_character", 8)

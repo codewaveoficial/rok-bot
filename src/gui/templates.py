@@ -26,6 +26,17 @@ TEMPLATE_CHOICES = [
     "train_tier_t3",
     "train_tier_t4",
     "train_tier_t5",
+    "search_food",
+    "search_wood",
+    "search_stone",
+    "search_gold",
+    "search_buscar",
+    "search_lupa",
+    "search_minus",
+    "search_plus",
+    "reunir",
+    "gather",
+    "march",
 ]
 
 PRIORITY = set(TEMPLATE_CHOICES)
@@ -44,6 +55,17 @@ TEMPLATE_HINTS = {
     "train_tier_t3": "Painel TREINAMENTO: só o círculo do tier T3",
     "train_tier_t4": "Painel TREINAMENTO: só o círculo do tier T4",
     "train_tier_t5": "Painel TREINAMENTO: só o círculo do tier T5 (direita)",
+    "search_food": "Ícone Comida na barra da lupa (mapa)",
+    "search_wood": "Ícone Madeira na barra da lupa",
+    "search_stone": "Ícone Pedra na barra da lupa",
+    "search_gold": "Ícone Ouro na barra da lupa",
+    "search_buscar": "Botão BUSCAR do painel de busca",
+    "search_lupa": "Ícone da lupa no mapa (abre a busca de recursos)",
+    "search_minus": "Só o botão − (nível) do painel de busca — quadrado azul",
+    "search_plus": "Só o botão + (nível) do painel de busca — quadrado azul",
+    "reunir": "Botão REUNIR azul do painel branco do nó (mapa)",
+    "gather": "Botão Novas tropas (popup após REUNIR — alto à direita)",
+    "march": "Botão MARCHAR amarelo (enviar tropas)",
 }
 
 

@@ -1,534 +1,844 @@
+"""Coleta no mapa — fluxo reescrito do zero.
+
+Por fila ativa na GUI:
+  1. Cidade → clicar mapa (se necessário)
+  2. Mapa → clicar lupa
+  3. Selecionar tipo de recurso
+  4. Clicar − até nível 1
+  5. Clicar + até o nível configurado na GUI
+  6. BUSCAR → coletar → marcha (próximos passos do fluxo)
+"""
 from __future__ import annotations
 
 import numpy as np
 
 from src.tasks.base import BaseTask, TaskContext
-from src.vision.auto import ActionKind
 from src.vision.gather_ui import (
     GATHER_BUTTON,
     GATHER_RESOURCE_LABELS,
-    GATHER_TEMPLATES,
+    GATHER_RESOURCES,
     MARCH_BUTTON,
-    MARCH_CLOSE,
-    MARCH_TEMPLATES,
     NEW_TROOP_SLOT,
     SEARCH_BUSCAR,
-    SEARCH_BUSCAR_TEMPLATES,
     SEARCH_LEVEL_MINUS,
     SEARCH_LEVEL_PLUS,
     SEARCH_NODE_CLICK,
     SEARCH_RESOURCE_ICONS,
     SEARCH_RESOURCE_TEMPLATES,
     enabled_gather_queues,
+    find_march_button_color,
+    find_novas_tropas_button,
+    find_reunir_button_debug,
     find_search_buscar,
     find_search_level_controls,
     has_selectable_troops,
+    is_search_panel_really_open,
     level_controls_from_buscar,
     looks_like_march_panel,
     looks_like_search_panel,
     march_button_is_ready,
-    search_panel_debug,
 )
-
-# Resultados de tentar coletar um nó
-_SENT = "sent"
-_NO_NODE = "no_node"
-_NO_TROOPS = "no_troops"
 
 
 class GatherTask(BaseTask):
-    """Coleta por filas (estilo OSROKBOT + visão/cor).
-
-    mapa → B → recurso → nível → BUSCAR → centro → Coletar → Marcha
-    """
-
     name = "gather"
-    title = "Coleta no mapa (filas)"
+    title = "Coleta no mapa"
     templates = []
     use_layout_fallback = False
+
+    # Cliques extras de − além do necessário (garante chegar no mínimo)
+    _MINUS_SAFETY = 8
 
     def can_run(self, screenshot: np.ndarray, ctx: TaskContext) -> bool:
         if ctx.is_loading_screen(screenshot):
             return False
-        queues = enabled_gather_queues(ctx.instance_cfg) or enabled_gather_queues(ctx.config)
+        queues = enabled_gather_queues(ctx.instance_cfg) or enabled_gather_queues(
+            ctx.config
+        )
         return bool(queues)
 
     def run(self, screenshot: np.ndarray, ctx: TaskContext) -> bool:
         ctx.last_screenshot = screenshot
-        self._search_soft_open = False
         queues = enabled_gather_queues(ctx.instance_cfg)
         if not queues:
             queues = enabled_gather_queues(ctx.config)
         if not queues:
-            ctx.log("Nenhuma fila de coleta ativa.")
+            ctx.log("Coleta: nenhuma fila ativa na GUI.")
             return False
 
-        if ctx.is_on_map():
-            ctx.log("Coleta: já está no mapa.")
-        elif ctx.is_in_city():
-            ctx.log("Coleta: já está na cidade.")
-        else:
-            ctx.log(f"Coleta: vista={ctx._view_kind(ctx.shot())} — seguindo para o mapa.")
-
-        if not ctx.is_on_map():
-            if not ctx.go_map():
-                ctx.log("Coleta: falha ao abrir o mapa.")
-                return False
-        else:
-            ctx.fix_view("map")
-        ctx.wait(0.8)
+        if not self._ensure_on_map(ctx):
+            ctx.log("Coleta: não consegui abrir o mapa.")
+            return False
 
         sent = 0
         for idx, queue in enumerate(queues, start=1):
             if ctx.aborted():
                 break
-            resource = str(queue.get("resource", "food"))
-            max_level = int(queue.get("level", 1))
+            resource = str(queue.get("resource", "food")).lower()
+            if resource not in GATHER_RESOURCES:
+                resource = "food"
+            target = max(1, min(8, int(queue.get("level", 1))))
             label = GATHER_RESOURCE_LABELS.get(resource, resource)
-            ctx.log(f"Fila {idx}/{len(queues)}: {label} nível ≤ {max_level}")
-            result = self._fill_one_queue(
-                ctx, resource=resource, max_level=max_level, queue_no=idx
+            ctx.log(f"Fila {idx}/{len(queues)}: {label} nível {target}")
+
+            if not self._open_search(ctx):
+                ctx.log(f"Fila {idx}: falha ao abrir a lupa.")
+                continue
+            if not self._select_resource(ctx, resource):
+                ctx.log(f"Fila {idx}: não selecionei o recurso {label}.")
+                continue
+            if not self._set_level_from_one(ctx, target):
+                ctx.log(f"Fila {idx}: falha ao ajustar nível para {target}.")
+                continue
+            result = self._search_and_march(
+                ctx, queue_no=idx, label=label, level=target
             )
-            if result == _SENT:
+            if result == "sent":
                 sent += 1
-            elif result == _NO_TROOPS:
+            elif result == "no_troops":
                 ctx.log(
-                    f"Fila {idx}: sem tropas/marchas livres — cancelando coleta restante."
+                    f"Fila {idx}: sem tropas/marchas livres — cancelando filas restantes."
                 )
                 self._cancel_march_ui(ctx)
                 break
-            else:
-                ctx.log(f"Fila {idx}: não encontrou nó de {label} (níveis {max_level}→1).")
-            ctx.wait(0.6)
+            ctx.wait(0.5)
 
         if sent == 0:
             ctx.log("Coleta: nenhuma marcha enviada.")
-            ctx.clear_ui(rounds=2)
             ctx.go_city()
             return False
-
-        ctx.log(f"Coleta: {sent}/{len(queues)} fila(s) em marcha.")
+        ctx.log(f"Coleta: {sent}/{len(queues)} fila(s) enviada(s).")
         ctx.go_city()
         return True
 
-    def _fill_one_queue(
-        self,
-        ctx: TaskContext,
-        *,
-        resource: str,
-        max_level: int,
-        queue_no: int,
-    ) -> str:
-        """Abre a busca 1x e tenta níveis decrescentes sem fechar o painel (OSROKBOT)."""
-        max_level = max(1, min(int(max_level), 8))
-        if not self._open_search(ctx):
-            return _NO_NODE
-        if not self._select_resource(ctx, resource, require_panel=False):
-            ctx.log(f"Fila {queue_no}: ícone de recurso não encontrado.")
-            return _NO_NODE
-
-        for level in range(max_level, 0, -1):
-            if ctx.aborted():
-                return _NO_NODE
-            ctx.log(
-                f"Fila {queue_no}: buscando "
-                f"{GATHER_RESOURCE_LABELS.get(resource, resource)} nv.{level}..."
-            )
-            # Se o painel fechou (ex.: após nó falho), reabre
-            panel_ok = self._search_panel_open(ctx) or self._search_soft_open
-            if not panel_ok:
-                ctx.log(f"Fila {queue_no}: painel fechou — reabrindo busca.")
-                self._search_soft_open = False
-                if not self._open_search(ctx):
-                    return _NO_NODE
-                if not self._select_resource(ctx, resource, require_panel=False):
-                    return _NO_NODE
-
-            self._set_search_level(ctx, level)
-            if not self._click_buscar(ctx):
-                continue
-            ctx.wait(1.2)
-            result = self._try_gather_and_march(ctx)
-            if result == _SENT:
-                ctx.log(
-                    f"Fila {queue_no}: marcha enviada "
-                    f"({GATHER_RESOURCE_LABELS.get(resource, resource)} nv.{level})."
-                )
-                return _SENT
-            if result == _NO_TROOPS:
-                return _NO_TROOPS
-            ctx.log(f"Fila {queue_no}: nv.{level} não achou — tentando menor.")
-            self._search_soft_open = False
-            ctx.clear_ui(rounds=1)
-            ctx.wait(0.3)
-        return _NO_NODE
-
-    def _ensure_map(self, ctx: TaskContext) -> bool:
+    # ------------------------------------------------------------------ mapa
+    def _ensure_on_map(self, ctx: TaskContext) -> bool:
         shot = ctx.shot(refresh=True)
-        on_map = (
-            ctx._find_search_lupa(shot) is not None
-            or ctx._has_castle_button(shot)
-            or (
-                getattr(ctx, "_view_hint", None) == "map"
-                and not ctx._has_builder_hammer(shot)
-            )
-        )
-        if ctx._has_builder_hammer(shot):
-            on_map = False
-            ctx.fix_view("city")
-        if not on_map:
-            return ctx.go_map()
-        ctx.fix_view("map")
+        if ctx.is_on_map(shot):
+            ctx.log("Coleta: já está no mapa.")
+            return True
+        if ctx.is_in_city(shot):
+            ctx.log("Coleta: na cidade — abrindo o mapa.")
+        else:
+            ctx.log("Coleta: vista indefinida — tentando abrir o mapa.")
+        return ctx.go_map()
+
+    # ------------------------------------------------------------------ lupa
+    def _open_search(self, ctx: TaskContext) -> bool:
+        """Sempre clica a lupa, salvo se o template BUSCAR já estiver no painel.
+
+        A detecção por cor de BUSCAR dá falso positivo no mapa — não usar para pular.
+        """
+        shot = ctx.shot(refresh=True)
+
+        if self._buscar_template_hit(ctx, shot) is not None:
+            ctx.log("Coleta: painel de busca já aberto (template BUSCAR).")
+            return True
+
+        lupa = self._find_lupa_point(ctx, shot)
+        if lupa is not None:
+            ctx.log(f"Coleta: clicando lupa em ({lupa[0]},{lupa[1]}).")
+            ctx.tap_xy(lupa[0], lupa[1], "lupa")
+        else:
+            w, h = ctx.size(shot)
+            lx, ly = int(w * 0.055), int(h * 0.80)
+            ctx.log(f"Coleta: lupa [layout] em ({lx},{ly}).")
+            ctx.tap_xy(lx, ly, "lupa [layout]")
+        ctx.wait(1.05)
+
+        for _ in range(7):
+            shot = ctx.shot(refresh=True)
+            if self._buscar_template_hit(ctx, shot) is not None:
+                ctx.log("Coleta: painel de busca aberto (template BUSCAR).")
+                return True
+            # Depois de clicar a lupa, aceita visão forte (barra+slider / buscar cor)
+            if looks_like_search_panel(shot) and self._resource_bar_visible(ctx, shot):
+                ctx.log("Coleta: painel de busca aberto (visão).")
+                return True
+            ctx.wait(0.30)
+
+        ctx.log("Coleta: painel não confirmado — seguindo após clique na lupa.")
         return True
 
-    def _open_search(self, ctx: TaskContext) -> bool:
-        """Abre lupa com B (preferência) ou clique na lupa; estilo OSROKBOT (segue após tecla)."""
-        if not self._ensure_map(ctx):
-            return False
-        ctx.log("Busca: já no mapa — tecla B.")
+    def _buscar_template_hit(
+        self, ctx: TaskContext, shot: np.ndarray
+    ) -> tuple[int, int] | None:
+        matcher = getattr(ctx, "matcher", None)
+        if matcher is None or not matcher.has_template("search_buscar"):
+            return None
+        from src.vision.locator import Roi
 
-        self._close_chat_if_open(ctx)
-        ctx.wait(0.2)
+        match = ctx.find_ui(
+            shot, ["search_buscar"], roi=Roi(0.28, 0.48, 0.72, 0.86)
+        )
+        if match is not None and float(match.score) >= 0.78:
+            return (int(match.center[0]), int(match.center[1]))
+        m2 = matcher.find(
+            shot,
+            "search_buscar",
+            threshold=0.78,
+            allow_small=True,
+            near=(shot.shape[1] // 2, int(shot.shape[0] * 0.66)),
+            search_radius=220,
+        )
+        if m2 is not None:
+            return m2.center
+        return None
 
-        # Já aberto?
-        if self._search_panel_open(ctx):
-            self._search_soft_open = False
-            ctx.log("Painel de busca já estava aberto.")
-            return True
-
-        # Tentativa 1: B + várias checagens (não re-apertar B cedo — fecha o painel)
-        ctx.press_key("b", label="busca (tecla B)")
-        for i in range(6):
-            ctx.wait(0.35)
-            shot = ctx.shot(refresh=True)
-            dbg = search_panel_debug(shot)
-            if looks_like_search_panel(shot) or self._search_panel_templates(ctx, shot):
-                self._search_soft_open = False
-                ctx.fix_view("map")
-                ctx.log(f"Painel de busca aberto ({dbg}).")
-                return True
-            if i == 2:
-                ctx.log(f"Aguardando painel após B… {dbg}")
-
-        # Fallback: clique na lupa (se visível)
-        shot = ctx.shot(refresh=True)
+    def _find_lupa_point(
+        self, ctx: TaskContext, shot: np.ndarray
+    ) -> tuple[int, int] | None:
         lupa = ctx._find_search_lupa(shot)
         if lupa is not None:
-            ctx.tap_xy(lupa[0], lupa[1], "lupa (fallback)")
-            ctx.wait(0.9)
-            if self._search_panel_open(ctx):
-                self._search_soft_open = False
-                ctx.fix_view("map")
-                ctx.log("Painel de busca aberto (lupa).")
+            return lupa
+        matcher = getattr(ctx, "matcher", None)
+        if matcher is None or not matcher.has_template("search_lupa"):
+            return None
+        from src.vision.locator import Roi
+
+        match = ctx.find_ui(shot, ["search_lupa"], roi=Roi(0.0, 0.68, 0.22, 0.92))
+        if match is not None and float(match.score) >= 0.68:
+            return (int(match.center[0]), int(match.center[1]))
+        m2 = matcher.find(
+            shot,
+            "search_lupa",
+            threshold=0.68,
+            allow_small=True,
+            near=(int(shot.shape[1] * 0.06), int(shot.shape[0] * 0.80)),
+            search_radius=160,
+        )
+        if m2 is not None:
+            return m2.center
+        return None
+
+    def _resource_bar_visible(self, ctx: TaskContext, shot: np.ndarray) -> bool:
+        from src.vision.locator import Roi
+
+        bar = Roi(0.10, 0.84, 0.90, 0.99)
+        for names in SEARCH_RESOURCE_TEMPLATES.values():
+            if ctx.find_ui(shot, list(names), roi=bar) is not None:
                 return True
-
-        # Soft-open: OSROKBOT segue após tecla mesmo sem match de imagem
-        if getattr(ctx, "_view_hint", None) == "map":
-            self._search_soft_open = True
-            ctx.log(
-                "Painel não confirmado por visão — assumindo aberto após B "
-                f"({search_panel_debug(ctx.shot(refresh=True))})."
-            )
-            try:
-                from pathlib import Path
-
-                from PIL import Image
-
-                Path("logs").mkdir(exist_ok=True)
-                Image.fromarray(ctx.shot(refresh=True)).save("logs/search_panel_soft.png")
-            except Exception:
-                pass
-            return True
-
-        ctx.log("Tecla B não abriu o painel de busca.")
         return False
 
-    def _close_chat_if_open(self, ctx: TaskContext) -> None:
+    # -------------------------------------------------------------- recurso
+    def _select_resource(self, ctx: TaskContext, resource: str) -> bool:
+        label = GATHER_RESOURCE_LABELS.get(resource, resource)
         shot = ctx.shot(refresh=True)
-        if not ctx._looks_like_alliance_chat(shot):
-            return
-        ctx.log("Chat aberto — fechando antes da busca.")
-        ctx.tap_ratio(0.72, 0.42, "fechar chat")
-        ctx.wait(0.4)
-        shot = ctx.shot(refresh=True)
-        if ctx._looks_like_alliance_chat(shot):
-            red = ctx.find_red_close_button(shot)
-            if red is not None and red[1] > shot.shape[0] * 0.12:
-                ctx.tap_xy(red[0], red[1], "X chat")
-                ctx.wait(0.35)
 
-    def _search_panel_templates(self, ctx: TaskContext, shot: np.ndarray) -> bool:
-        from src.vision.locator import Roi
-
-        # Ícones na barra inferior (não no centro do painel)
-        bar = Roi(0.10, 0.84, 0.90, 0.99)
-        found = 0
-        for name in (
-            "search_food",
-            "search_wood",
-            "search_stone",
-            "search_gold",
-            "search_barbarian",
-            "search_buscar",
-        ):
-            if ctx.find_ui(shot, [name], roi=bar) is not None:
-                found += 1
-        if found >= 1:
-            return True
-        # BUSCAR no centro
-        mid = Roi(0.28, 0.48, 0.72, 0.84)
-        return ctx.find_ui(shot, list(SEARCH_BUSCAR_TEMPLATES), roi=mid) is not None
-
-    def _search_panel_open(self, ctx: TaskContext) -> bool:
-        shot = ctx.shot(refresh=True)
-        if looks_like_search_panel(shot):
-            return True
-        return self._search_panel_templates(ctx, shot)
-
-    def _select_resource(
-        self, ctx: TaskContext, resource: str, *, require_panel: bool = True
-    ) -> bool:
-        if require_panel and not self._search_panel_open(ctx):
-            ctx.log("Painel de busca não está aberto — não clico no recurso (evita chat).")
-            return False
-
-        shot = ctx.shot(refresh=True)
+        # 1) Template do ícone
         names = list(SEARCH_RESOURCE_TEMPLATES.get(resource, ()))
-        from src.vision.locator import Roi
+        if names:
+            from src.vision.locator import Roi
 
-        bar = Roi(0.10, 0.84, 0.90, 0.99)
-        match = ctx.find_ui(shot, names, roi=bar) if names else None
-        if match is not None:
-            ctx.click_match(match, f"recurso {resource} [tpl]")
-            ctx.wait(0.45)
-            return True
+            hit = ctx.find_ui(shot, names, roi=Roi(0.10, 0.84, 0.90, 0.99))
+            if hit is not None:
+                ctx.tap_xy(int(hit.center[0]), int(hit.center[1]), f"recurso {label}")
+                ctx.wait(0.45)
+                return True
 
+        # 2) Layout fixo da barra
         pt = SEARCH_RESOURCE_ICONS.get(resource)
         if pt is None:
             return False
-        w, h = ctx.size(shot)
-        # Tenta Y principal e vizinhos (resoluções / letterbox)
-        for dy in (0.0, -0.02, 0.02, -0.035):
-            y = min(0.98, max(0.82, pt[1] + dy))
-            ctx.tap_xy(int(w * pt[0]), int(h * y), f"recurso {resource}")
-            ctx.wait(0.35)
-            if find_search_buscar(ctx.shot(refresh=True)) is not None or self._search_panel_open(
-                ctx
-            ):
-                return True
-        ctx.tap_xy(int(w * pt[0]), int(h * pt[1]), f"recurso {resource} [layout]")
+        ctx.tap_ratio(pt[0], pt[1], f"recurso {label} [layout]")
         ctx.wait(0.45)
         return True
 
-    def _set_search_level(self, ctx: TaskContext, level: int) -> None:
-        """Ajusta nível pelos botões azuis −/+ (visão) ou âncora no BUSCAR."""
-        level = max(1, min(int(level), 8))
-        shot = ctx.shot(refresh=True)
-        buscar = find_search_buscar(shot)
-        ends = find_search_level_controls(shot, buscar=buscar)
-        w, h = ctx.size(shot)
-        if ends is not None:
-            (mx, my), (px, py) = ends
-            ctx.log(f"Botões nível: -=({mx},{my}) +=({px},{py}) → nível {level}")
-        elif buscar is not None:
-            (mx, my), (px, py) = level_controls_from_buscar(buscar, w, h)
-            ctx.log(
-                f"Nível via BUSCAR: -=({mx},{my}) +=({px},{py}) "
-                f"(buscar={buscar[0]},{buscar[1]}) → nível {level}"
-            )
-        else:
-            mx, my = int(w * SEARCH_LEVEL_MINUS[0]), int(h * SEARCH_LEVEL_MINUS[1])
-            px, py = int(w * SEARCH_LEVEL_PLUS[0]), int(h * SEARCH_LEVEL_PLUS[1])
-            ctx.log(f"Nível por layout: -=({mx},{my}) +=({px},{py}) → nível {level}")
+    # --------------------------------------------------------------- nível
+    def _find_level_template(
+        self,
+        ctx: TaskContext,
+        shot: np.ndarray,
+        name: str,
+        *,
+        prefer_left: bool,
+    ) -> tuple[int, int] | None:
+        matcher = getattr(ctx, "matcher", None)
+        if matcher is None or not matcher.has_template(name):
+            return None
+        h, w = shot.shape[:2]
+        near_x = int(w * (0.37 if prefer_left else 0.63))
+        near_y = int(h * 0.52)
+        # Matcher direto com allow_small (botões ~30px)
+        m2 = matcher.find(
+            shot,
+            name,
+            threshold=0.62,
+            allow_small=True,
+            near=(near_x, near_y),
+            search_radius=200,
+        )
+        if m2 is not None:
+            cx, cy = m2.center
+            # − deve ficar à esquerda do centro; + à direita
+            if prefer_left and cx > w * 0.52:
+                return None
+            if not prefer_left and cx < w * 0.48:
+                return None
+            return (int(cx), int(cy))
 
-        ctx.log(f"Ajustando nível da busca para {level}...")
-        for _ in range(7):
-            if ctx.aborted():
-                return
-            ctx.tap_xy(mx, my, "nível -", quick=True)
-        for _ in range(max(0, level - 1)):
-            if ctx.aborted():
-                return
-            ctx.tap_xy(px, py, "nível +", quick=True)
-        ctx.wait(0.3)
-
-    def _click_buscar(self, ctx: TaskContext) -> bool:
-        """Clica BUSCAR: template → cor → layout (OSROKBOT searchaction.png)."""
-        shot = ctx.shot(refresh=True)
         from src.vision.locator import Roi
 
-        mid = Roi(0.28, 0.50, 0.72, 0.84)
-        match = ctx.find_ui(shot, list(SEARCH_BUSCAR_TEMPLATES), roi=mid)
-        if match is not None:
-            ctx.click_match(match, "BUSCAR [tpl]")
-            ctx.wait(1.15)
-            return True
+        roi = Roi(0.28, 0.40, 0.72, 0.62)
+        match = ctx.find_ui(shot, [name], roi=roi)
+        if match is not None and float(match.score) >= 0.68:
+            cx, cy = int(match.center[0]), int(match.center[1])
+            if prefer_left and cx > w * 0.52:
+                return None
+            if not prefer_left and cx < w * 0.48:
+                return None
+            return (cx, cy)
+        return None
 
-        pt = find_search_buscar(shot)
-        if pt is not None:
-            ctx.tap_xy(pt[0], pt[1], "BUSCAR")
-            ctx.wait(1.15)
-            return True
+    def _pair_from_one_side(
+        self,
+        known: tuple[int, int],
+        *,
+        known_is_minus: bool,
+        w: int,
+        h: int,
+    ) -> tuple[tuple[int, int], tuple[int, int]]:
+        """Completa o par −/+ com gap fixo (não espelha em BUSCAR falso)."""
+        # Gap típico no painel 1280x720: ~280px (ex.: 307↔587)
+        gap = int(w * 0.22)
+        gap = max(180, min(340, gap))
+        if known_is_minus:
+            minus = known
+            plus = (min(w - 24, known[0] + gap), known[1])
+        else:
+            plus = known
+            minus = (max(24, known[0] - gap), known[1])
+        # Garante ordem e dentro da tela
+        if minus[0] > plus[0]:
+            minus, plus = plus, minus
+        cy = max(int(h * 0.40), min(int(h * 0.62), minus[1]))
+        return (minus[0], cy), (plus[0], cy)
 
-        w, h = ctx.size(shot)
-        ctx.tap_xy(int(w * SEARCH_BUSCAR[0]), int(h * SEARCH_BUSCAR[1]), "BUSCAR [layout]")
-        ctx.wait(1.15)
-        return True
-
-    def _try_gather_and_march(self, ctx: TaskContext) -> str:
-        """Após BUSCAR: espera painel sumir → clique centro → Coletar → Marcha."""
-        # Espera o painel de busca sumir / câmera ir ao nó
-        for _ in range(5):
-            ctx.wait(0.35)
-            if not self._search_panel_open(ctx):
-                break
-
+    def _level_buttons(
+        self, ctx: TaskContext
+    ) -> tuple[tuple[int, int], tuple[int, int], str] | None:
+        """Retorna (minus, plus, fonte) — fonte: template|cor|buscar|layout."""
         shot = ctx.shot(refresh=True)
         w, h = ctx.size(shot)
 
-        if self._search_panel_open(ctx):
-            # Soft-open: painel pode ainda “parecer” aberto por falso positivo —
-            # tenta clique no BUSCAR já feito; se barra ainda lá, sem nó.
-            if looks_like_search_panel(shot) and find_search_buscar(shot) is not None:
-                ctx.log("Painel de busca ainda aberto após BUSCAR — sem nó.")
-                return _NO_NODE
+        minus_t = self._find_level_template(
+            ctx, shot, "search_minus", prefer_left=True
+        )
+        plus_t = self._find_level_template(
+            ctx, shot, "search_plus", prefer_left=False
+        )
+        if minus_t is not None and plus_t is not None:
+            if minus_t[0] > plus_t[0]:
+                minus_t, plus_t = plus_t, minus_t
+            # Descarta se o gap for absurdo (espelho quebrado / FP)
+            gap = plus_t[0] - minus_t[0]
+            if int(w * 0.12) <= gap <= int(w * 0.40):
+                return minus_t, plus_t, "template"
+            ctx.log(
+                f"Coleta: par template com gap inválido ({gap}px) — recalculando."
+            )
 
-        # OSROKBOT: ManualClickAction(50, 50) — seleciona o nó no centro
-        nx, ny = int(w * SEARCH_NODE_CLICK[0]), int(h * SEARCH_NODE_CLICK[1])
-        ctx.tap_xy(nx, ny, "nó no mapa (centro)")
+        if minus_t is not None and plus_t is None:
+            minus, plus = self._pair_from_one_side(
+                minus_t, known_is_minus=True, w=w, h=h
+            )
+            return minus, plus, "template−+gap"
+        if plus_t is not None and minus_t is None:
+            minus, plus = self._pair_from_one_side(
+                plus_t, known_is_minus=False, w=w, h=h
+            )
+            return minus, plus, "template++gap"
+
+        buscar = find_search_buscar(shot)
+        pair = find_search_level_controls(shot, buscar=buscar)
+        if pair is not None:
+            gap = pair[1][0] - pair[0][0]
+            if int(w * 0.12) <= gap <= int(w * 0.40):
+                return pair[0], pair[1], "cor"
+
+        if buscar is not None and 0.40 * w <= buscar[0] <= 0.60 * w:
+            minus, plus = level_controls_from_buscar(buscar, w, h)
+            return minus, plus, "buscar"
+
+        minus = (int(w * SEARCH_LEVEL_MINUS[0]), int(h * SEARCH_LEVEL_MINUS[1]))
+        plus = (int(w * SEARCH_LEVEL_PLUS[0]), int(h * SEARCH_LEVEL_PLUS[1]))
+        return minus, plus, "layout"
+
+    def _set_level_from_one(self, ctx: TaskContext, target: int) -> bool:
+        """Clica − até o mínimo (nível 1), depois + até o nível da GUI."""
+        target = max(1, min(8, int(target)))
+        found = self._level_buttons(ctx)
+        if found is None:
+            ctx.log("Coleta: não achei botões − / +.")
+            return False
+        minus, plus, source = found
+        ctx.log(
+            f"Coleta: −/+ via {source} em (−{minus[0]},{minus[1]}) "
+            f"(+{plus[0]},{plus[1]})."
+        )
+        if plus[0] >= ctx.size(ctx.shot(refresh=False))[0] - 10:
+            ctx.log("Coleta: coordenada do + fora da tela — abortando nível.")
+            return False
+        # Trava se veio de template (com ou sem gap)
+        lock = source.startswith("template")
+
+        ctx.log(f"Coleta: zerando nível (− × {self._MINUS_SAFETY})…")
+        for i in range(self._MINUS_SAFETY):
+            if ctx.aborted():
+                return False
+            ctx.tap_xy(minus[0], minus[1], f"nível − ({i + 1})")
+            ctx.wait(0.20)
+            if not lock:
+                refreshed = self._level_buttons(ctx)
+                if refreshed is not None:
+                    minus, plus, _src = refreshed
+
+        if target <= 1:
+            ctx.log("Coleta: nível alvo = 1 (já no mínimo).")
+            self._last_level_minus = minus
+            self._last_level_plus = plus
+            return True
+
+        plus_clicks = target - 1
+        ctx.log(f"Coleta: subindo para nível {target} (+ × {plus_clicks})…")
+        for i in range(plus_clicks):
+            if ctx.aborted():
+                return False
+            ctx.tap_xy(plus[0], plus[1], f"nível + ({i + 1}/{plus_clicks})")
+            ctx.wait(0.20)
+            if not lock:
+                refreshed = self._level_buttons(ctx)
+                if refreshed is not None:
+                    minus, plus, _src = refreshed
+
+        ctx.log(f"Coleta: nível ajustado para {target}.")
+        self._last_level_minus = minus
+        self._last_level_plus = plus
+        return True
+
+    def _buscar_from_level_buttons(
+        self, w: int, h: int
+    ) -> tuple[int, int] | None:
+        """BUSCAR fica abaixo e no meio do par − / +."""
+        minus = getattr(self, "_last_level_minus", None)
+        plus = getattr(self, "_last_level_plus", None)
+        if minus is None or plus is None:
+            return None
+        bx = (int(minus[0]) + int(plus[0])) // 2
+        # No log real: −/+ y=418 → BUSCAR y≈489 (~0.10·h abaixo)
+        by = int(minus[1]) + int(h * 0.10)
+        by = max(int(h * 0.52), min(int(h * 0.78), by))
+        bx = max(int(w * 0.30), min(int(w * 0.70), bx))
+        return bx, by
+
+    def _find_buscar_button(
+        self,
+        ctx: TaskContext,
+        shot: np.ndarray,
+    ) -> tuple[tuple[int, int], str] | None:
+        """BUSCAR: template → cor → âncora −/+ → layout centro."""
+        w, h = ctx.size(shot)
+        anchor = self._buscar_from_level_buttons(w, h)
+        matcher = getattr(ctx, "matcher", None)
+
+        if matcher is not None and matcher.has_template("search_buscar"):
+            near_pts: list[tuple[tuple[int, int], int, str]] = []
+            if anchor is not None:
+                near_pts.append((anchor, 160, "âncora−/+"))
+            near_pts.append(
+                (
+                    (int(w * 0.50), int(h * 0.68)),
+                    200,
+                    "centro-painel",
+                )
+            )
+            best = None
+            best_score = -1.0
+            best_tag = ""
+            for near, rad, tag in near_pts:
+                m = matcher.find(
+                    shot,
+                    "search_buscar",
+                    threshold=0.55,
+                    allow_small=True,
+                    near=near,
+                    search_radius=rad,
+                )
+                if m is not None and float(m.score) > best_score:
+                    best = m
+                    best_score = float(m.score)
+                    best_tag = tag
+            # Global fallback
+            m_g = matcher.find(
+                shot, "search_buscar", threshold=0.55, allow_small=True
+            )
+            if m_g is not None and float(m_g.score) > best_score:
+                best = m_g
+                best_score = float(m_g.score)
+                best_tag = "global"
+
+            if best is not None:
+                cx, cy = best.center
+                # Aceita faixa um pouco mais larga (painel nem sempre no meio)
+                if 0.28 * w <= cx <= 0.72 * w and 0.48 * h <= cy <= 0.86 * h:
+                    ctx.log(
+                        f"Coleta: search_buscar match [{best_tag}] "
+                        f"score={best_score:.3f} centro=({cx},{cy})."
+                    )
+                    return (int(cx), int(cy)), f"template/{best_score:.2f}"
+                ctx.log(
+                    f"Coleta: search_buscar match fora da faixa "
+                    f"({cx},{cy}) score={best_score:.3f}."
+                )
+            else:
+                ctx.log("Coleta: search_buscar.png sem match (>=0.55).")
+
+        # Cor: preferir abaixo dos −/+ se soubermos a âncora
+        color = find_search_buscar(shot, prefer_near=anchor)
+        if color is not None:
+            return color, "cor"
+
+        if anchor is not None:
+            ctx.log(
+                f"Coleta: BUSCAR via âncora −/+ em ({anchor[0]},{anchor[1]})."
+            )
+            return anchor, "âncora−/+"
+
+        lx, ly = int(w * 0.50), int(h * 0.68)
+        ctx.log(f"Coleta: BUSCAR layout {w}x{h} → ({lx},{ly}).")
+        return (lx, ly), "layout"
+
+    # ----------------------------------------------- buscar / marcha
+    def _search_and_march(
+        self, ctx: TaskContext, *, queue_no: int, label: str, level: int
+    ) -> str:
+        """Após nível OK: BUSCAR → nó → Reunir → Novas tropas → Marchar.
+
+        Retorna: "sent" | "no_troops" | "fail"
+        """
+        # Re-lê −/+ frescos para ancorar o BUSCAR (mais estável que layout 0.50/0.66)
+        pair = self._level_buttons(ctx)
+        if pair is not None:
+            self._last_level_minus, self._last_level_plus, src = pair
+            ctx.log(
+                f"Coleta: âncora BUSCAR −/+ ({src}) "
+                f"(−{self._last_level_minus[0]},{self._last_level_minus[1]}) "
+                f"(+{self._last_level_plus[0]},{self._last_level_plus[1]})."
+            )
+
+        shot = ctx.shot(refresh=True)
+        found_buscar = self._find_buscar_button(ctx, shot)
+        if found_buscar is None:
+            ctx.log(f"Fila {queue_no}: BUSCAR não encontrado.")
+            return "fail"
+        buscar, bsrc = found_buscar
+        ctx.log(f"Coleta: BUSCAR via {bsrc} em ({buscar[0]},{buscar[1]}).")
+        ctx.tap_xy(buscar[0], buscar[1], "BUSCAR")
+        ctx.wait(1.55)
+
+        # Só retry se o painel AINDA estiver realmente aberto (evita FP no mapa)
+        shot = ctx.shot(refresh=True)
+        matcher = getattr(ctx, "matcher", None)
+        if is_search_panel_really_open(shot, matcher):
+            ctx.log("Coleta: painel de busca confirmado aberto — BUSCAR retry.")
+            again = self._find_buscar_button(ctx, shot)
+            if again is not None:
+                b2, s2 = again
+                if abs(b2[0] - buscar[0]) < 12 and abs(b2[1] - buscar[1]) < 12:
+                    forced = self._buscar_from_level_buttons(*ctx.size(shot))
+                    if forced is not None:
+                        b2, s2 = forced, "âncora−/+-forçada"
+                ctx.log(f"Coleta: BUSCAR retry via {s2} em ({b2[0]},{b2[1]}).")
+                ctx.tap_xy(b2[0], b2[1], "BUSCAR retry")
+                ctx.wait(1.55)
+        else:
+            ctx.log("Coleta: painel de busca fechou após BUSCAR — OK.")
+
+        w, h = ctx.size(ctx.shot(refresh=True))
+        # Após BUSCAR o card com REUNIR já costuma aparecer — tenta direto
+        ctx.wait(0.55)
+        reunir, source = self._locate_reunir(
+            ctx, node=(int(w * 0.50), int(h * 0.48)), w=w, h=h
+        )
+        if reunir is None:
+            ctx.log("Coleta: REUNIR não veio com o BUSCAR — clicando o nó.")
+            reunir, source = self._open_node_and_find_reunir(ctx, w=w, h=h)
+
+        if reunir is None:
+            reunir = (int(w * GATHER_BUTTON[0]), int(h * GATHER_BUTTON[1]))
+            source = "layout"
+            ctx.log(
+                f"Coleta: REUNIR fallback layout ({reunir[0]},{reunir[1]}) "
+                f"— template/cor falharam (ver logs/reunir_debug_*.png)."
+            )
+            self._save_reunir_debug(ctx, None, note="fallback_layout")
+        else:
+            ctx.log(
+                f"Coleta: REUNIR via {source} em ({reunir[0]},{reunir[1]})."
+            )
+
+        ctx.tap_xy(reunir[0], reunir[1], "REUNIR")
+        ctx.wait(1.15)
+
+        # 2) Popup "Novas tropas" (alto à direita) — NÃO exige painel de marcha cheio
+        troop_pt, troop_src = self._find_novas_tropas(ctx, w=w, h=h)
+        if troop_pt is None:
+            ctx.log(f"Fila {queue_no}: Novas tropas não encontrado após REUNIR.")
+            self._save_reunir_debug(ctx, reunir, note="no_novas_tropas")
+            return "fail"
+        ctx.log(
+            f"Coleta: Novas tropas via {troop_src} em ({troop_pt[0]},{troop_pt[1]})."
+        )
+        ctx.tap_xy(troop_pt[0], troop_pt[1], "Novas tropas")
         ctx.wait(0.85)
 
         shot = ctx.shot(refresh=True)
-        if self._search_panel_open(ctx) and find_search_buscar(shot) is not None:
-            return _NO_NODE
+        matcher = getattr(ctx, "matcher", None)
+        if not has_selectable_troops(shot) or not march_button_is_ready(shot):
+            ctx.log(f"Fila {queue_no}: painel sem tropas ou Marchar desabilitado.")
+            return "no_troops"
 
-        near = (nx, ny)
-        if not ctx.click_auto(
-            shot, ActionKind.GATHER, "Coletar", near=near, template_names=list(GATHER_TEMPLATES)
-        ):
-            match = ctx.find_ui(shot, list(GATHER_TEMPLATES), near=near)
-            if match is not None:
-                ctx.click_match(match, "Coletar [tpl]")
-            else:
-                gx, gy = int(w * GATHER_BUTTON[0]), int(h * GATHER_BUTTON[1])
-                if gy > int(h * 0.82):
-                    return _NO_NODE
-                if self._looks_blue(ctx, gx, gy):
-                    ctx.tap_xy(gx, gy, "Coletar [layout]")
-                else:
-                    # Menu radial perto do centro
-                    if not self._looks_blue(ctx, near[0] + int(w * 0.08), near[1] + int(h * 0.06)):
-                        ctx.log("Botão Coletar não encontrado.")
-                        return _NO_NODE
-                    ctx.tap_xy(
-                        near[0] + int(w * 0.08),
-                        near[1] + int(h * 0.06),
-                        "Coletar [perto do nó]",
+        # 3) MARCHAR (amarelo) — template ou cor
+        march_pt = None
+        if matcher is not None and matcher.has_template("march"):
+            m = matcher.find(shot, "march", threshold=0.70, allow_small=True)
+            if m is not None:
+                march_pt = m.center
+                ctx.log(f"Coleta: Marchar via template ({m.score:.2f}).")
+        if march_pt is None:
+            march_pt = find_march_button_color(shot)
+        if march_pt is None:
+            march_pt = (int(w * MARCH_BUTTON[0]), int(h * MARCH_BUTTON[1]))
+            ctx.log(f"Coleta: Marchar [layout] em ({march_pt[0]},{march_pt[1]}).")
+        ctx.tap_xy(march_pt[0], march_pt[1], "Marchar")
+        ctx.wait(1.0)
+
+        after = ctx.shot(refresh=True)
+        if looks_like_march_panel(after) and not march_button_is_ready(after):
+            ctx.log(f"Fila {queue_no}: marcha não enviou — sem tropas.")
+            return "no_troops"
+
+        ctx.log(f"Fila {queue_no}: marcha enviada ({label} nv.{level}).")
+        return "sent"
+
+    def _find_novas_tropas(
+        self, ctx: TaskContext, *, w: int, h: int
+    ) -> tuple[tuple[int, int] | None, str]:
+        """Localiza o botão Novas tropas (popup alto-direita após REUNIR)."""
+        shot = ctx.shot(refresh=True)
+        matcher = getattr(ctx, "matcher", None)
+        near = (int(w * NEW_TROOP_SLOT[0]), int(h * NEW_TROOP_SLOT[1]))
+
+        if matcher is not None and matcher.has_template("gather"):
+            best = None
+            best_score = -1.0
+            best_tag = ""
+            for near_pt, rad, tag in (
+                (near, 220, "alto-dir"),
+                ((int(w * 0.70), int(h * 0.25)), 260, "centro-dir"),
+            ):
+                m = matcher.find(
+                    shot,
+                    "gather",
+                    threshold=0.55,
+                    allow_small=True,
+                    near=near_pt,
+                    search_radius=rad,
+                )
+                if m is not None and float(m.score) > best_score:
+                    best = m
+                    best_score = float(m.score)
+                    best_tag = tag
+            m_g = matcher.find(
+                shot, "gather", threshold=0.55, allow_small=True
+            )
+            if m_g is not None and float(m_g.score) > best_score:
+                best = m_g
+                best_score = float(m_g.score)
+                best_tag = "global"
+            if best is not None:
+                cx, cy = best.center
+                # Deve ficar na metade direita / terço superior
+                if cx >= w * 0.45 and cy <= h * 0.55:
+                    ctx.log(
+                        f"Coleta: gather/Novas tropas [{best_tag}] "
+                        f"score={best_score:.3f} centro=({cx},{cy})."
                     )
-            ctx.wait(0.65)
-        else:
-            ctx.wait(0.65)
+                    return (int(cx), int(cy)), f"template/{best_score:.2f}"
+                ctx.log(
+                    f"Coleta: gather match descartado pos=({cx},{cy}) "
+                    f"score={best_score:.3f}."
+                )
+            else:
+                ctx.log("Coleta: gather.png (Novas tropas) sem match.")
+
+        color = find_novas_tropas_button(shot)
+        if color is not None:
+            return color, "cor"
+
+        # Retry curto: popup pode demorar
+        ctx.wait(0.45)
+        shot = ctx.shot(refresh=True)
+        if matcher is not None and matcher.has_template("gather"):
+            m = matcher.find(
+                shot,
+                "gather",
+                threshold=0.50,
+                allow_small=True,
+                near=near,
+                search_radius=260,
+            )
+            if m is not None and m.center[0] >= w * 0.45:
+                return m.center, f"template-retry/{m.score:.2f}"
+        color = find_novas_tropas_button(shot)
+        if color is not None:
+            return color, "cor-retry"
+
+        layout = (int(w * NEW_TROOP_SLOT[0]), int(h * NEW_TROOP_SLOT[1]))
+        return layout, "layout"
+
+    def _open_node_and_find_reunir(
+        self, ctx: TaskContext, *, w: int, h: int
+    ) -> tuple[tuple[int, int] | None, str]:
+        """Clica o nó (com offsets) até o card REUNIR aparecer."""
+        # Vários pontos: após BUSCAR o tile fica no centro, às vezes um pouco baixo
+        candidates = [
+            (SEARCH_NODE_CLICK[0], SEARCH_NODE_CLICK[1], "nó centro"),
+            (0.50, 0.50, "nó meio"),
+            (0.50, 0.46, "nó alto"),
+            (0.52, 0.48, "nó dir"),
+            (0.48, 0.48, "nó esq"),
+        ]
+        last_node = (int(w * 0.50), int(h * 0.48))
+        for nx, ny, label in candidates:
+            if ctx.aborted():
+                break
+            pt = (int(w * nx), int(h * ny))
+            last_node = pt
+            ctx.tap_xy(pt[0], pt[1], label)
+            ctx.wait(1.05)
+            reunir, source = self._locate_reunir(ctx, node=pt, w=w, h=h)
+            if reunir is not None:
+                return reunir, source
+            ctx.log(f"Coleta: REUNIR ainda não apareceu após {label}.")
+        self._save_reunir_debug(ctx, last_node, note="miss")
+        return None, ""
+
+    def _locate_reunir(
+        self,
+        ctx: TaskContext,
+        *,
+        node: tuple[int, int],
+        w: int,
+        h: int,
+    ) -> tuple[tuple[int, int] | None, str]:
+        """Procura REUNIR: template (allow_small) → cor. Logs candidatos."""
+        from pathlib import Path
 
         shot = ctx.shot(refresh=True)
-        if self._looks_no_troops_or_march(shot, ctx):
-            ctx.log("Sem tropas ou sem marcha livre — cancelando.")
-            self._cancel_march_ui(ctx)
-            return _NO_TROOPS
+        matcher = getattr(ctx, "matcher", None)
 
-        if not looks_like_march_panel(shot) and not march_button_is_ready(shot):
-            ctx.tap_xy(int(w * NEW_TROOP_SLOT[0]), int(h * NEW_TROOP_SLOT[1]), "novo destacamento")
-            ctx.wait(0.55)
-            shot = ctx.shot(refresh=True)
-            if self._looks_no_troops_or_march(shot, ctx):
-                ctx.log("Sem tropas no novo destacamento — cancelando.")
-                self._cancel_march_ui(ctx)
-                return _NO_TROOPS
+        # Só bloqueia se o painel de busca estiver REALMENTE aberto
+        if is_search_panel_really_open(shot, matcher):
+            ctx.log("Coleta: painel de busca ainda aberto — REUNIR adiado.")
+            return None, ""
 
-        if looks_like_march_panel(shot) or march_button_is_ready(shot):
-            if not has_selectable_troops(shot) or not march_button_is_ready(shot):
-                ctx.log("Painel de marcha aberto, mas sem tropas para enviar — cancelando.")
-                self._cancel_march_ui(ctx)
-                return _NO_TROOPS
-
-        if ctx.click_auto(
-            shot,
-            ActionKind.MARCH,
-            "Marcha",
-            near=(int(w * 0.72), int(h * 0.82)),
-            template_names=list(MARCH_TEMPLATES),
-        ):
-            ctx.wait(0.9)
-            return _SENT
-
-        mx, my = int(w * MARCH_BUTTON[0]), int(h * MARCH_BUTTON[1])
-        if self._looks_blue(ctx, mx, my):
-            ctx.tap_xy(mx, my, "Marcha [layout]")
-            ctx.wait(0.9)
-            return _SENT
-
-        if looks_like_march_panel(ctx.shot(refresh=True)):
-            ctx.log("Não consegui enviar a marcha — cancelando painel.")
-            self._cancel_march_ui(ctx)
-            return _NO_TROOPS
-        return _NO_NODE
-
-    def _looks_no_troops_or_march(self, shot: np.ndarray, ctx: TaskContext) -> bool:
-        try:
-            from src.vision.locator import Roi
-            from src.vision.ocr_buttons import find_button_by_text
-
-            hit = find_button_by_text(
-                shot,
-                (
-                    "tropa",
-                    "tropas",
-                    "insuficiente",
-                    "nenhuma",
-                    "marcha",
-                    "marchas",
-                    "em uso",
-                    "ocupada",
-                ),
-                roi=Roi(0.20, 0.30, 0.80, 0.75),
+        # Status do arquivo
+        tpl_path = None
+        if matcher is not None:
+            tpl_path = matcher.template_path("reunir")
+        if tpl_path is None or not Path(tpl_path).exists():
+            ctx.log("Coleta: template reunir.png AUSENTE em assets/pt/.")
+        else:
+            usable = matcher.is_usable("reunir", allow_small=True) if matcher else False
+            ctx.log(
+                f"Coleta: reunir.png presente "
+                f"({Path(tpl_path).stat().st_size} bytes, "
+                f"usable_small={usable})."
             )
-            if hit is not None and not march_button_is_ready(shot):
-                return True
-        except Exception:
-            pass
+            if matcher is not None and usable:
+                m = matcher.find(
+                    shot,
+                    "reunir",
+                    threshold=0.62,
+                    allow_small=True,
+                )
+                if m is not None:
+                    cx, cy = m.center
+                    # Card do nó: REUNIR costuma ficar centro-direita / meio-baixo
+                    if 0.30 * w <= cx <= 0.90 * w and 0.35 * h <= cy <= 0.82 * h:
+                        ctx.log(
+                            f"Coleta: match reunir score={m.score:.3f} "
+                            f"box=({m.x},{m.y},{m.width}x{m.height}) "
+                            f"centro={m.center}."
+                        )
+                        return m.center, f"template/{m.score:.2f}"
+                    ctx.log(
+                        f"Coleta: match reunir descartado (pos suspeita {m.center})."
+                    )
+                for near, rad, tag in (
+                    (node, 340, "near-nó"),
+                    ((int(w * 0.62), int(h * 0.64)), 300, "near-layout"),
+                    ((int(w * 0.55), int(h * 0.58)), 320, "near-card"),
+                    ((int(w * 0.70), int(h * 0.62)), 280, "near-direita"),
+                ):
+                    m2 = matcher.find(
+                        shot,
+                        "reunir",
+                        threshold=0.55,
+                        allow_small=True,
+                        near=near,
+                        search_radius=rad,
+                    )
+                    if m2 is not None:
+                        ctx.log(
+                            f"Coleta: match reunir [{tag}] "
+                            f"score={m2.score:.3f} centro={m2.center}."
+                        )
+                        return m2.center, f"template/{tag}/{m2.score:.2f}"
+                ctx.log("Coleta: reunir.png sem match acima do limiar.")
 
-        if looks_like_march_panel(shot):
-            if not has_selectable_troops(shot):
-                return True
-            if not march_button_is_ready(shot):
-                return True
-        return False
+        color, dbg = find_reunir_button_debug(shot, node=node)
+        for line in dbg[:6]:
+            ctx.log(f"Coleta: cor REUNIR — {line}")
+        if color is not None:
+            return color, "cor"
+        return None, ""
+
+    def _save_reunir_debug(
+        self,
+        ctx: TaskContext,
+        pt: tuple[int, int] | None,
+        *,
+        note: str,
+    ) -> None:
+        """Salva screenshot anotado em logs/ para inspeção."""
+        try:
+            import cv2
+            from src.paths import LOGS
+
+            shot = ctx.shot(refresh=True)
+            bgr = cv2.cvtColor(shot, cv2.COLOR_RGB2BGR)
+            if pt is not None:
+                cv2.circle(bgr, pt, 18, (0, 0, 255), 3)
+                cv2.drawMarker(bgr, pt, (0, 255, 255), cv2.MARKER_CROSS, 28, 2)
+            out = LOGS / f"reunir_debug_{note}.png"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(str(out), bgr)
+            ctx.log(f"Coleta: debug salvo em {out.name}.")
+        except Exception as exc:
+            ctx.log(f"Coleta: falha ao salvar debug REUNIR: {exc}")
 
     def _cancel_march_ui(self, ctx: TaskContext) -> None:
+        """Fecha painel de marcha / busca e volta ao mapa limpo."""
         shot = ctx.shot(refresh=True)
         red = ctx.find_red_close_button(shot)
         if red is not None:
-            ctx.tap_xy(red[0], red[1], "cancelar marcha X")
+            ctx.tap_xy(red[0], red[1], "X painel")
+            ctx.wait(0.35)
+        else:
+            # Evita canto das gemas (0.96,0.08 era bloqueado)
+            w, h = ctx.size(shot)
+            ctx.tap_xy(int(w * 0.93), int(h * 0.14), "fechar marcha")
             ctx.wait(0.4)
-            return
-        w, h = ctx.size(shot)
-        ctx.tap_xy(int(w * MARCH_CLOSE[0]), int(h * MARCH_CLOSE[1]), "cancelar marcha")
-        ctx.wait(0.35)
-        if looks_like_march_panel(ctx.shot(refresh=True)):
-            ctx.tap_ratio(0.50, 0.08, "fechar marcha (fora)")
-            ctx.wait(0.3)
-
-    def _looks_blue(self, ctx: TaskContext, x: int, y: int) -> bool:
-        shot = ctx.shot()
-        h, w = shot.shape[:2]
-        rad = 14
-        x0, y0 = max(0, x - rad), max(0, y - rad)
-        x1, y1 = min(w, x + rad), min(h, y + rad)
-        patch = shot[y0:y1, x0:x1]
-        if patch.size == 0:
-            return False
-        m = patch.mean(axis=(0, 1))
-        r, g, b = float(m[0]), float(m[1]), float(m[2])
-        # Azul clássico ou ciano (G ≈ B)
-        return (b > 130 and b > r + 25 and b >= g - 20) or (
-            b > 140 and b > r + 30 and b > g + 10
-        )
+        ctx.clear_ui(rounds=2)

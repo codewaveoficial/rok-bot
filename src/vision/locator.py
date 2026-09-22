@@ -28,6 +28,9 @@ NO_LAYOUT_NAMES: frozenset[str] = frozenset(
         "search_gold",
         "search_buscar",
         "search_action",
+        "search_minus",
+        "search_plus",
+        "reunir",
         "heal",
         "train",
         "research",
@@ -43,8 +46,9 @@ DEFAULT_SCALES: tuple[float, ...] = (0.85, 0.92, 1.0, 1.08, 1.15)
 # OCR labels por nome lógico de template
 OCR_ALIASES: dict[str, tuple[str, ...]] = {
     "attack": ("atacar", "attack"),
-    "gather": ("coletar", "gather", "recolher"),
-    "march": ("marcha", "march", "enviar"),
+    "gather": ("coletar", "gather", "recolher", "reunir"),
+    "reunir": ("reunir", "gather"),
+    "march": ("marcha", "march", "enviar", "marchar"),
     "confirm": ("confirmar", "confirm", "ok", "sim"),
     "claim": ("receber", "claim", "reivindicar"),
     "collect": ("coletar", "collect", "recolher"),
@@ -80,6 +84,8 @@ ROI_PRESETS: dict[str, Roi] = {
     # Ícones da lupa ficam na barra inferior (não no centro do painel)
     "search_bar": Roi(0.10, 0.84, 0.90, 0.99),
     "search_buscar": Roi(0.28, 0.50, 0.72, 0.84),
+    # − / + ficam na faixa logo acima do BUSCAR
+    "search_level": Roi(0.28, 0.40, 0.72, 0.62),
     "target_menu": Roi(0.20, 0.25, 0.80, 0.85),
     "march_panel": Roi(0.35, 0.55, 0.95, 0.95),
     "modal_actions": Roi(0.25, 0.55, 0.75, 0.90),
@@ -100,6 +106,9 @@ NAME_ROI: dict[str, str] = {
     "search_barbarian": "search_bar",
     "search_buscar": "search_buscar",
     "search_action": "search_buscar",
+    "search_minus": "search_level",
+    "search_plus": "search_level",
+    "reunir": "target_menu",
     "attack": "target_menu",
     "gather": "target_menu",
     "march": "march_panel",

@@ -44,22 +44,28 @@ SEARCH_LEVEL_OFFSET_Y = 0.105
 # Após BUSCAR: nó costuma ficar no centro (OSROKBOT ManualClick 50,50)
 SEARCH_NODE_CLICK = (0.50, 0.48)
 
-# Após achar o nó: coletar / marcha
-GATHER_BUTTON = (0.55, 0.72)
-MARCH_BUTTON = (0.78, 0.85)
-NEW_TROOP_SLOT = (0.50, 0.55)
-MARCH_CLOSE = (0.96, 0.08)
+# Após achar o nó: REUNIR (card) → Novas tropas (popup superior-direita) → Marchar
+GATHER_BUTTON = (0.62, 0.64)
+MARCH_BUTTON = (0.82, 0.88)
+# Popup "Novas tropas" fica no alto à direita (log/foto: ~991,153 em 1280x720)
+NEW_TROOP_SLOT = (0.77, 0.21)
+MARCH_CLOSE = (0.93, 0.12)
 TROOP_PANEL_ROI = (0.02, 0.18, 0.42, 0.88)
+# Template `gather.png` = "Novas tropas"; `reunir.png` = botão REUNIR do painel do nó
+NEW_TROOPS_TEMPLATES = ("gather",)
+REUNIR_TEMPLATES = ("reunir",)
 
 
-def find_search_buscar(shot) -> tuple[int, int] | None:
+def find_search_buscar(
+    shot, prefer_near: tuple[int, int] | None = None
+) -> tuple[int, int] | None:
     """Centro do botão azul/ciano BUSCAR — painel central (evita missões/HUD)."""
     import cv2
     import numpy as np
 
     h, w = shot.shape[:2]
     x0, y0 = int(w * 0.28), int(h * 0.48)
-    x1, y1 = int(w * 0.72), int(h * 0.84)
+    x1, y1 = int(w * 0.72), int(h * 0.86)
     region = shot[y0:y1, x0:x1]
     if region.size == 0:
         return None
@@ -68,8 +74,8 @@ def find_search_buscar(shot) -> tuple[int, int] | None:
     b = region[:, :, 2].astype(np.int16)
     # RoK: BUSCAR pode ser azul clássico OU ciano (G ≈ B)
     mask = (
-        ((b > 115) & (b > r + 18) & (b >= g - 22) & (g > r + 5) & (r < 200))
-        | ((b > 140) & (b > r + 35) & (b > g + 8) & (r < 160))
+        ((b > 110) & (b > r + 15) & (b >= g - 25) & (g > r + 3) & (r < 210))
+        | ((b > 130) & (b > r + 30) & (b > g + 5) & (r < 170))
     ).astype(np.uint8) * 255
     kernel = np.ones((5, 5), np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=2)
@@ -81,22 +87,26 @@ def find_search_buscar(shot) -> tuple[int, int] | None:
         area = int(stats[i, cv2.CC_STAT_AREA])
         bw = int(stats[i, cv2.CC_STAT_WIDTH])
         bh = int(stats[i, cv2.CC_STAT_HEIGHT])
-        if area < 120:
+        if area < 180:
             continue
         # BUSCAR é retângulo largo (não −/+ nem lupa)
-        if bw < 55 or bh < 14 or bh > bw * 0.75:
+        if bw < 65 or bh < 16 or bh > bw * 0.75:
             continue
         if bw > int(w * 0.45):
             continue
         cx = int(cents[i, 0]) + x0
         cy = int(cents[i, 1]) + y0
-        score = area + bw * 5 - abs(cents[i, 0] - mid) * 0.6
+        score = float(area) + bw * 5.0 - abs(cents[i, 0] - mid) * 1.2
+        if prefer_near is not None:
+            dist = abs(cx - prefer_near[0]) + abs(cy - prefer_near[1])
+            score -= dist * 0.8
+            score += max(0, cy - prefer_near[1]) * 0.5  # prefere um pouco abaixo
         if score > best_score:
             best_score = score
             best = (cx, cy)
     if best is None:
         return None
-    if not (0.32 * w <= best[0] <= 0.68 * w):
+    if not (0.30 * w <= best[0] <= 0.70 * w):
         return None
     if not (0.48 * h <= best[1] <= 0.86 * h):
         return None
@@ -170,36 +180,47 @@ def _search_level_slider_visible(shot) -> bool:
 
 
 def looks_like_search_panel(shot) -> bool:
-    """Painel de busca aberto (BUSCAR, barra de recursos ou slider de nível)."""
-    import numpy as np
+    """Painel de busca aberto — exige sinal forte (BUSCAR ou barra de recursos).
 
+    Não usa só 'painel claro + ciano' (falso positivo no mapa sem lupa).
+    """
     if find_search_buscar(shot) is not None:
         return True
-    if _search_resource_bar_visible(shot):
+    if _search_resource_bar_visible(shot) and _search_level_slider_visible(shot):
         return True
-    if _search_level_slider_visible(shot):
-        return True
+    return False
 
+
+def is_search_panel_really_open(shot, matcher=None) -> bool:
+    """Confirmação forte: evita falso positivo no mapa após BUSCAR.
+
+    Exige template search_buscar bom no centro OU (BUSCAR cor + −/+).
+    """
     h, w = shot.shape[:2]
-    # Painel claro no centro + azul/ciano na faixa do BUSCAR
-    panel = shot[int(h * 0.36) : int(h * 0.58), int(w * 0.30) : int(w * 0.70)]
-    if panel.size == 0:
-        return False
-    pr = panel[:, :, 0].astype(np.int16)
-    pg = panel[:, :, 1].astype(np.int16)
-    pb = panel[:, :, 2].astype(np.int16)
-    light = (pr > 175) & (pg > 170) & (pb > 155)
-    if float(light.mean()) < 0.18:
-        return False
+    # 1) Template bem no meio do painel
+    if matcher is not None and getattr(matcher, "has_template", lambda _n: False)(
+        "search_buscar"
+    ):
+        m = matcher.find(
+            shot,
+            "search_buscar",
+            threshold=0.78,
+            allow_small=True,
+            near=(int(w * 0.50), int(h * 0.68)),
+            search_radius=160,
+        )
+        if m is not None and 0.32 * w <= m.center[0] <= 0.68 * w:
+            return True
 
-    btn = shot[int(h * 0.54) : int(h * 0.80), int(w * 0.32) : int(w * 0.68)]
-    if btn.size == 0:
+    buscar = find_search_buscar(shot)
+    if buscar is None:
         return False
-    br = btn[:, :, 0].astype(np.int16)
-    bg = btn[:, :, 1].astype(np.int16)
-    bb = btn[:, :, 2].astype(np.int16)
-    cyan = (bb > 110) & (bb > br + 15) & (bb >= bg - 25) & (bg > br + 5) & (br < 200)
-    return float(cyan.mean()) > 0.015
+    # 2) Cor do BUSCAR + botões −/+ acima dele
+    pair = find_search_level_controls(shot, buscar=buscar)
+    if pair is not None:
+        return True
+    # 3) Barra de recursos + slider
+    return _search_resource_bar_visible(shot) and _search_level_slider_visible(shot)
 
 
 def search_panel_debug(shot) -> str:
@@ -370,45 +391,221 @@ def enabled_gather_queues(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     return [q for q in queues if q.get("enabled")]
 
 
-def looks_like_march_panel(shot) -> bool:
-    """Painel de destacamento/marcha aberto (lista de tropas à esquerda)."""
+def find_reunir_button(
+    shot, node: tuple[int, int] | None = None
+) -> tuple[int, int] | None:
+    """Botão azul largo REUNIR no painel branco do nó."""
+    hit, _dbg = find_reunir_button_debug(shot, node=node)
+    return hit
+
+
+def find_reunir_button_debug(
+    shot, node: tuple[int, int] | None = None
+) -> tuple[tuple[int, int] | None, list[str]]:
+    """Igual a find_reunir_button, mas devolve linhas de diagnóstico."""
+    import cv2
+    import numpy as np
+
+    dbg: list[str] = []
+    h, w = shot.shape[:2]
+    x0, y0 = int(w * 0.22), int(h * 0.22)
+    x1, y1 = int(w * 0.92), int(h * 0.88)
+    region = shot[y0:y1, x0:x1]
+    if region.size == 0:
+        dbg.append("região vazia")
+        return None, dbg
+
+    r = region[:, :, 0].astype(np.int16)
+    g = region[:, :, 1].astype(np.int16)
+    b = region[:, :, 2].astype(np.int16)
+    mask = (
+        ((b > 110) & (b > r + 15) & (b >= g - 25) & (g > r + 3) & (r < 210))
+        | ((b > 130) & (b > r + 30) & (b > g + 5) & (r < 170))
+    ).astype(np.uint8) * 255
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8), iterations=2)
+    n, _lab, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
+
+    best = None
+    best_score = -1.0
+    considered = 0
+    for i in range(1, n):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        bw = int(stats[i, cv2.CC_STAT_WIDTH])
+        bh = int(stats[i, cv2.CC_STAT_HEIGHT])
+        if area < 400 or area > 30000:
+            continue
+        if bw < 80 or bh < 20 or bh > 110:
+            continue
+        if bh > bw * 0.60:
+            continue
+        if bw > int(w * 0.58):
+            continue
+        cx = int(cents[i, 0]) + x0
+        cy = int(cents[i, 1]) + y0
+
+        # Fundo claro do painel acima do botão
+        ay0 = max(0, cy - int(h * 0.14))
+        ay1 = max(0, cy - int(h * 0.015))
+        ax0 = max(0, cx - int(bw * 0.4))
+        ax1 = min(w, cx + int(bw * 0.4))
+        above = shot[ay0:ay1, ax0:ax1]
+        light = 0.0
+        if above.size:
+            am = above.mean(axis=(0, 1))
+            light = float((am[0] + am[1] + am[2]) / 3.0)
+
+        # Lupa canto inferior esquerdo
+        if cx < w * 0.20 and cy > h * 0.68:
+            continue
+
+        considered += 1
+        score = float(area) + bw * 4.0 + max(0.0, light - 120) * 2.5
+        # Painel claro reforça (REUNIR fica na base do card branco)
+        if light >= 150:
+            score += 80
+        elif light < 110:
+            score -= 120
+        if node is not None:
+            score -= abs(cx - node[0]) * 0.12
+            score += max(0, cy - node[1]) * 0.2
+        dbg.append(
+            f"cand#{considered} ({cx},{cy}) {bw}x{bh} area={area} "
+            f"light={light:.0f} score={score:.0f}"
+        )
+        if score > best_score:
+            best_score = score
+            best = (cx, cy)
+
+    if best is None:
+        dbg.append(f"nenhum candidato (blobs azuis largos na ROI; n={n - 1})")
+    else:
+        dbg.append(f"melhor={best} score={best_score:.0f}")
+    return best, dbg
+
+
+def find_novas_tropas_button(shot) -> tuple[int, int] | None:
+    """Popup 'Novas tropas' — botão ciano no alto à direita (após REUNIR)."""
+    import cv2
     import numpy as np
 
     h, w = shot.shape[:2]
-    x0, y0, x1, y1 = (
-        int(w * TROOP_PANEL_ROI[0]),
-        int(h * TROOP_PANEL_ROI[1]),
-        int(w * TROOP_PANEL_ROI[2]),
-        int(h * TROOP_PANEL_ROI[3]),
-    )
-    panel = shot[y0:y1, x0:x1]
+    # Região do popup (foto: ~0.77, 0.21)
+    x0, y0 = int(w * 0.55), int(h * 0.05)
+    x1, y1 = int(w * 0.95), int(h * 0.45)
+    region = shot[y0:y1, x0:x1]
+    if region.size == 0:
+        return None
+    r = region[:, :, 0].astype(np.int16)
+    g = region[:, :, 1].astype(np.int16)
+    b = region[:, :, 2].astype(np.int16)
+    mask = (
+        ((b > 115) & (b > r + 18) & (b >= g - 22) & (g > r + 5) & (r < 200))
+        | ((b > 140) & (b > r + 35) & (b > g + 8) & (r < 160))
+    ).astype(np.uint8) * 255
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8), iterations=2)
+    n, _lab, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    best = None
+    best_score = -1.0
+    for i in range(1, n):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        bw = int(stats[i, cv2.CC_STAT_WIDTH])
+        bh = int(stats[i, cv2.CC_STAT_HEIGHT])
+        if area < 500 or bw < 90 or bh < 22 or bh > 90:
+            continue
+        if bh > bw * 0.55:
+            continue
+        cx = int(cents[i, 0]) + x0
+        cy = int(cents[i, 1]) + y0
+        # Fundo claro do card acima/ao redor
+        ay0 = max(0, cy - int(h * 0.08))
+        ay1 = max(0, cy - 4)
+        ax0 = max(0, cx - int(bw * 0.4))
+        ax1 = min(w, cx + int(bw * 0.4))
+        above = shot[ay0:ay1, ax0:ax1]
+        light = float(above.mean()) if above.size else 0.0
+        score = float(area) + bw * 3.0 + max(0.0, light - 140) * 2.0
+        if score > best_score:
+            best_score = score
+            best = (cx, cy)
+    return best
+
+
+def find_march_button_color(shot) -> tuple[int, int] | None:
+    """Centro do botão amarelo/laranja MARCHAR (canto inferior direito)."""
+    import cv2
+    import numpy as np
+
+    h, w = shot.shape[:2]
+    x0, y0 = int(w * 0.62), int(h * 0.72)
+    x1, y1 = int(w * 0.98), int(h * 0.98)
+    region = shot[y0:y1, x0:x1]
+    if region.size == 0:
+        return None
+    r = region[:, :, 0].astype(np.int16)
+    g = region[:, :, 1].astype(np.int16)
+    b = region[:, :, 2].astype(np.int16)
+    mask = (
+        (r > 160) & (g > 110) & (b < 120) & (r > b + 50) & (g > b + 30)
+    ).astype(np.uint8) * 255
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8), iterations=2)
+    n, _lab, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    best = None
+    best_area = 0
+    for i in range(1, n):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        bw = int(stats[i, cv2.CC_STAT_WIDTH])
+        bh = int(stats[i, cv2.CC_STAT_HEIGHT])
+        if area < 400 or bw < 60 or bh < 28:
+            continue
+        if area > best_area:
+            best_area = area
+            best = (int(cents[i, 0]) + x0, int(cents[i, 1]) + y0)
+    return best
+
+
+def looks_like_march_panel(shot) -> bool:
+    """Painel de destacamento aberto: MARCHAR amarelo ou Novas tropas ciano."""
+    if find_march_button_color(shot) is not None:
+        return True
+    import numpy as np
+
+    h, w = shot.shape[:2]
+    # Faixa inferior central: botão "Novas tropas" (ciano)
+    band = shot[int(h * 0.70) : int(h * 0.92), int(w * 0.30) : int(w * 0.70)]
+    if band.size == 0:
+        return False
+    r = band[:, :, 0].astype(np.int16)
+    g = band[:, :, 1].astype(np.int16)
+    b = band[:, :, 2].astype(np.int16)
+    cyan = (b > 130) & (g > 120) & (b > r + 25) & (g > r + 10) & (r < 180)
+    if float(cyan.mean()) < 0.02:
+        return False
+    # Lista de tropas à esquerda (painel opaco)
+    panel = shot[
+        int(h * TROOP_PANEL_ROI[1]) : int(h * TROOP_PANEL_ROI[3]),
+        int(w * TROOP_PANEL_ROI[0]) : int(w * TROOP_PANEL_ROI[2]),
+    ]
     if panel.size == 0:
         return False
-    mean = panel.mean(axis=(0, 1))
-    avg = float(mean.mean())
-    # Painel escuro/bege lateral cobrindo boa parte da esquerda
-    if not (55 < avg < 160):
-        return False
-    # Botão Marcha (azul ou cinza) na base direita
-    mx, my = int(w * MARCH_BUTTON[0]), int(h * MARCH_BUTTON[1])
-    rad = 16
-    patch = shot[max(0, my - rad) : min(h, my + rad), max(0, mx - rad) : min(w, mx + rad)]
-    if patch.size == 0:
-        return False
-    return float(patch.mean()) > 40
+    avg = float(panel.mean())
+    return 45 < avg < 175
 
 
 def march_button_is_ready(shot) -> bool:
-    """True se o botão Marcha/Enviar está azul (clicável)."""
+    """True se MARCHAR está amarelo/laranja (clicável), não cinza."""
+    pt = find_march_button_color(shot)
+    if pt is None:
+        return False
     h, w = shot.shape[:2]
-    mx, my = int(w * MARCH_BUTTON[0]), int(h * MARCH_BUTTON[1])
-    rad = 14
+    mx, my = pt
+    rad = 12
     patch = shot[max(0, my - rad) : min(h, my + rad), max(0, mx - rad) : min(w, mx + rad)]
     if patch.size == 0:
         return False
     m = patch.mean(axis=(0, 1))
     r, g, b = float(m[0]), float(m[1]), float(m[2])
-    return b > 140 and b > r + 30 and b > g + 15
+    # Amarelo vivo = pronto; cinza = desabilitado
+    return r > 150 and g > 100 and r > b + 40 and g > b + 20
 
 
 def has_selectable_troops(shot) -> bool:
@@ -428,14 +625,11 @@ def has_selectable_troops(shot) -> bool:
     r = panel[:, :, 0].astype(np.int16)
     g = panel[:, :, 1].astype(np.int16)
     b = panel[:, :, 2].astype(np.int16)
-    # Barras/sliders verdes ou números claros com fundo de tropa selecionada
     green_bar = (g > 140) & (g > r + 25) & (g > b + 20)
     bright_ui = (r > 180) & (g > 180) & (b > 160)
-    # Ícones de tropa costumam ter saturação
     colorful = (np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)) > 40
     if float(green_bar.mean()) > 0.004:
         return True
     if float(bright_ui.mean()) > 0.02 and float(colorful.mean()) > 0.08:
         return True
-    # Sem marcha azul = provavelmente sem tropa / botão desabilitado
     return march_button_is_ready(shot)

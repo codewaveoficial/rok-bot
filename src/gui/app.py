@@ -282,6 +282,7 @@ class BotApp(ctk.CTk):
             self.next_btn.configure(state="disabled", text="Pronto")
             self._refresh_train_panel()
             self._refresh_train_tier_vars()
+            self._refresh_gather_panel()
             self._refresh_config_panel()
         else:
             self.next_btn.configure(state="normal", text="Próximo →")
@@ -353,7 +354,7 @@ class BotApp(ctk.CTk):
 
         ctk.CTkLabel(
             shared,
-            text="1) Selecione a farm  ·  2) Aba Treino: marque campos  ·  3) Iniciar",
+            text="1) Selecione a farm  ·  2) Configure Treino/Coletas  ·  3) Iniciar",
             text_color=T.MUTED,
             font=ctk.CTkFont(family=T.FONT_UI, size=12),
             anchor="w",
@@ -363,32 +364,36 @@ class BotApp(ctk.CTk):
         modules.pack(fill="x", padx=14, pady=(0, 12))
         ctk.CTkLabel(
             modules,
-            text="Módulo ativo:",
+            text="Módulos:",
             font=ctk.CTkFont(family=T.FONT_UI, weight="bold"),
             text_color=T.TEXT,
         ).pack(side="left", padx=(0, 12))
         tasks_cfg = self.config_data.get("tasks") or {}
         self.module_train = ctk.BooleanVar(value=bool(tasks_cfg.get("train", True)))
-        # Outros módulos ocultos até refazer a GUI deles
+        self.module_gather = ctk.BooleanVar(value=bool(tasks_cfg.get("gather", False)))
         self.module_upgrade = ctk.BooleanVar(value=False)
-        self.module_gather = ctk.BooleanVar(value=False)
         ctk.CTkCheckBox(
             modules,
-            text="Treino de tropas",
+            text="Treino",
             variable=self.module_train,
             command=self._on_modules_changed,
-            width=160,
+            width=100,
+            fg_color=T.GREEN,
+            hover_color=T.GREEN_DARK,
+            border_color=T.BORDER,
+            text_color=T.TEXT,
+        ).pack(side="left", padx=(0, 10))
+        ctk.CTkCheckBox(
+            modules,
+            text="Coletas",
+            variable=self.module_gather,
+            command=self._on_modules_changed,
+            width=100,
             fg_color=T.GREEN,
             hover_color=T.GREEN_DARK,
             border_color=T.BORDER,
             text_color=T.TEXT,
         ).pack(side="left")
-        ctk.CTkLabel(
-            modules,
-            text="  ·  Coletas / construções voltam em breve",
-            text_color=T.DIM,
-            font=ctk.CTkFont(family=T.FONT_UI, size=11),
-        ).pack(side="left", padx=(8, 0))
 
         body = ctk.CTkFrame(parent, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
@@ -426,10 +431,12 @@ class BotApp(ctk.CTk):
         )
         self.bot_tabs.pack(fill="both", expand=True)
         tab_train = self.bot_tabs.add("Treino")
+        tab_gather = self.bot_tabs.add("Coletas")
         tab_config = self.bot_tabs.add("Configuração")
         self.bot_tabs.set("Treino")
 
         self._build_train_module(tab_train)
+        self._build_gather_module(tab_gather)
         self._build_config_module(tab_config)
 
     def _build_train_module(self, parent) -> None:
@@ -718,97 +725,251 @@ class BotApp(ctk.CTk):
         ).pack(anchor="w")
 
     def _build_gather_module(self, parent) -> None:
-        """Aba Coletas: status; configuração pela barra acima (Abrir filas de coleta)."""
-        wrap = ctk.CTkFrame(parent, fg_color="transparent")
-        wrap.pack(fill="both", expand=True, padx=12, pady=10)
+        """Aba Coletas: 5 filas (recurso + nível), persistidas por farm."""
+        from src.vision.gather_ui import (
+            GATHER_RESOURCE_LABELS,
+            GATHER_RESOURCES,
+            normalize_gather_queues,
+        )
+
+        wrap = ctk.CTkScrollableFrame(parent, fg_color="transparent")
+        wrap.pack(fill="both", expand=True, padx=8, pady=8)
+
         ctk.CTkLabel(
             wrap,
             text="Coletas no mapa",
-            font=ctk.CTkFont(size=15, weight="bold"),
-        ).pack(anchor="w", pady=(4, 4))
+            font=ctk.CTkFont(family=T.FONT_UI, size=16, weight="bold"),
+            text_color=T.GOLD,
+        ).pack(anchor="w", padx=6, pady=(6, 0))
         ctk.CTkLabel(
             wrap,
             text=(
-                "Use o botão Abrir filas de coleta acima para configurar até 5 filas.\n"
-                "Fluxo: cidade → mapa → lupa → recurso → nível → BUSCAR. "
-                "Sem nível, tenta 1 abaixo; sem tropas/marcha, cancela o resto."
+                "Ative até 5 filas. Fluxo: cidade→mapa→lupa→recurso→ "
+                "− até nível 1 → + até o nível da fila → BUSCAR → marcha."
             ),
-            text_color="#9aa4b2",
-            anchor="w",
-            justify="left",
+            text_color=T.MUTED,
             wraplength=560,
-        ).pack(anchor="w", pady=(0, 8))
-        self.gather_status = ctk.CTkLabel(wrap, text="", text_color="#cfd8dc", anchor="w")
-        self.gather_status.pack(fill="x")
+            justify="left",
+            anchor="w",
+        ).pack(anchor="w", padx=6, pady=(4, 12))
+
+        res_labels = [GATHER_RESOURCE_LABELS[r] for r in GATHER_RESOURCES]
+        self._gather_res_by_label = {GATHER_RESOURCE_LABELS[r]: r for r in GATHER_RESOURCES}
         self.gather_rows = []  # type: ignore[attr-defined]
-        try:
-            self._refresh_gather_panel()
-        except Exception:
-            pass
+        self._suppress_gather_persist = False
+        self._gather_ui_farm: str | None = None
 
-    def _open_gather_window(self) -> None:
+        box = ctk.CTkFrame(
+            wrap, fg_color=T.SURFACE_3, corner_radius=10, border_width=1, border_color=T.BORDER
+        )
+        box.pack(fill="x", padx=6, pady=(0, 8))
+
+        queues = normalize_gather_queues(self._gather_queues_source())
+        for i in range(5):
+            q = queues[i]
+            row = ctk.CTkFrame(box, fg_color="transparent")
+            row.pack(fill="x", padx=12, pady=6)
+            enabled = ctk.BooleanVar(value=bool(q.get("enabled")))
+            ctk.CTkCheckBox(
+                row,
+                text=f"Fila {i + 1}",
+                variable=enabled,
+                width=90,
+                command=self._on_gather_queue_changed,
+                fg_color=T.GREEN,
+                hover_color=T.GREEN_DARK,
+                border_color=T.BORDER,
+                text_color=T.TEXT,
+            ).pack(side="left")
+            res_key = str(q.get("resource", "food"))
+            res_label = GATHER_RESOURCE_LABELS.get(res_key, "Comida")
+            res_var = ctk.StringVar(value=res_label)
+            res_menu = ctk.CTkOptionMenu(
+                row,
+                values=res_labels,
+                variable=res_var,
+                width=120,
+                height=30,
+                command=lambda _v: self._on_gather_queue_changed(),
+                fg_color=T.SURFACE_2,
+                button_color=T.GREEN_DARK,
+                button_hover_color=T.GREEN,
+                dropdown_fg_color=T.SURFACE_2,
+                corner_radius=8,
+            )
+            res_menu.pack(side="left", padx=(10, 8))
+            ctk.CTkLabel(row, text="Nível", text_color=T.MUTED).pack(side="left")
+            lvl = max(1, min(8, int(q.get("level", 1))))
+            lvl_var = ctk.StringVar(value=str(lvl))
+            lvl_menu = ctk.CTkOptionMenu(
+                row,
+                values=[str(n) for n in range(1, 9)],
+                variable=lvl_var,
+                width=70,
+                height=30,
+                command=lambda _v: self._on_gather_queue_changed(),
+                fg_color=T.SURFACE_2,
+                button_color=T.GREEN_DARK,
+                button_hover_color=T.GREEN,
+                dropdown_fg_color=T.SURFACE_2,
+                corner_radius=8,
+            )
+            lvl_menu.pack(side="left", padx=(6, 0))
+            self.gather_rows.append(
+                {
+                    "enabled": enabled,
+                    "resource": res_var,
+                    "level": lvl_var,
+                    "res_menu": res_menu,
+                    "lvl_menu": lvl_menu,
+                }
+            )
+
+        self.gather_status = ctk.CTkLabel(
+            wrap, text="", text_color=T.DIM, anchor="w", wraplength=540, justify="left"
+        )
+        self.gather_status.pack(anchor="w", padx=6, pady=(8, 6))
+        self._refresh_gather_panel()
+
+    def _gather_queues_source(self) -> Any:
         inst = self.selected_instance()
         if not inst:
-            self.append_log("app", "Selecione uma conta antes de configurar a coleta.")
-            return
-        GatherQueuesWindow(self, inst, self.config_data, self.append_log)
-
-    def _gather_queues_from_ui(self) -> list[dict[str, Any]]:
-        """Mantido por compatibilidade — filas vêm do config / janela."""
-        from src.vision.gather_ui import normalize_gather_queues
-
-        inst = self.selected_instance()
-        if not inst:
-            return normalize_gather_queues(self.config_data.get("gather_queues"))
+            return self.config_data.get("gather_queues")
         bucket = (self.config_data.get("instances") or {}).get(inst.name) or {}
         ensure_characters(bucket)
         char = active_character(bucket)
-        return normalize_gather_queues(
-            char.get("gather_queues") or bucket.get("gather_queues") or self.config_data.get("gather_queues")
+        return char.get("gather_queues") or bucket.get("gather_queues") or self.config_data.get(
+            "gather_queues"
         )
 
-    def _apply_gather_queues_to_ui(self, queues: list[dict[str, Any]]) -> None:
-        # Controles ficam na janela; aqui só atualiza o status da aba
-        from src.vision.gather_ui import normalize_gather_queues
+    def _gather_queues_from_ui(self) -> list[dict[str, Any]]:
+        from src.vision.gather_ui import GATHER_RESOURCES, normalize_gather_queues
 
-        queues = normalize_gather_queues(queues)
-        active = sum(1 for q in queues if q.get("enabled"))
-        if hasattr(self, "gather_status"):
-            inst = self.selected_instance()
-            name = inst.name if inst else "—"
-            parts = []
-            for i, q in enumerate(queues, start=1):
-                if not q.get("enabled"):
-                    continue
-                from src.vision.gather_ui import GATHER_RESOURCE_LABELS
-
-                parts.append(
-                    f"{i}:{GATHER_RESOURCE_LABELS.get(str(q.get('resource')), '?')}≤{q.get('level', 1)}"
-                )
-            detail = ", ".join(parts) if parts else "nenhuma ativa"
-            self.gather_status.configure(
-                text=f"Conta {name} — {active}/5 ativas ({detail})"
+        rows = getattr(self, "gather_rows", None) or []
+        if not rows:
+            return normalize_gather_queues(self._gather_queues_source())
+        label_map = getattr(self, "_gather_res_by_label", {}) or {}
+        raw: list[dict[str, Any]] = []
+        for row in rows:
+            label = str(row["resource"].get())
+            res = label_map.get(label, "food")
+            if res not in GATHER_RESOURCES:
+                res = "food"
+            try:
+                lvl = int(row["level"].get())
+            except (TypeError, ValueError):
+                lvl = 1
+            raw.append(
+                {
+                    "enabled": bool(row["enabled"].get()),
+                    "resource": res,
+                    "level": max(1, min(8, lvl)),
+                }
             )
+        return normalize_gather_queues(raw)
 
-    def _save_gather_queues(self) -> None:
-        # Salvo pela janela GatherQueuesWindow
-        self._refresh_gather_panel()
+    def _on_gather_queue_changed(self) -> None:
+        if getattr(self, "_suppress_gather_persist", False):
+            return
+        self._persist_gather_queues()
+        self._update_gather_status_label()
+
+    def _persist_gather_queues(self) -> None:
+        if getattr(self, "_suppress_gather_persist", False):
+            return
+        if not getattr(self, "gather_rows", None):
+            return
+        inst = self.selected_instance()
+        if not inst:
+            return
+        if getattr(self, "_gather_ui_farm", None) != inst.name:
+            return
+        queues = self._gather_queues_from_ui()
+        bucket = self.config_data.setdefault("instances", {}).setdefault(inst.name, {})
+        ensure_characters(bucket)
+        char = active_character(bucket)
+        char["gather_queues"] = queues
+        bucket["gather_queues"] = queues
+        self.config_data["gather_queues"] = queues
+        save_config(self.config_data)
+
+    def _reload_gather_queues_from_disk(self) -> None:
+        inst = self.selected_instance()
+        if not inst:
+            return
+        try:
+            disk = load_config()
+        except Exception:
+            return
+        disk_bucket = (disk.get("instances") or {}).get(inst.name)
+        if not isinstance(disk_bucket, dict):
+            return
+        mem = self.config_data.setdefault("instances", {}).setdefault(inst.name, {})
+        if disk_bucket.get("gather_queues"):
+            mem["gather_queues"] = list(disk_bucket["gather_queues"])
+        ensure_characters(mem)
+        for dch in disk_bucket.get("characters") or []:
+            did = dch.get("id")
+            for mch in mem.get("characters") or []:
+                if mch.get("id") == did and dch.get("gather_queues"):
+                    mch["gather_queues"] = list(dch["gather_queues"])
+                    break
 
     def _refresh_gather_panel(self) -> None:
-        if not hasattr(self, "gather_status"):
+        rows = getattr(self, "gather_rows", None)
+        if not rows:
             return
-        from src.vision.gather_ui import normalize_gather_queues
+        from src.vision.gather_ui import GATHER_RESOURCE_LABELS, normalize_gather_queues
 
+        self._reload_gather_queues_from_disk()
+        queues = normalize_gather_queues(self._gather_queues_source())
+        self._suppress_gather_persist = True
+        try:
+            for i, row in enumerate(rows):
+                q = queues[i]
+                row["enabled"].set(bool(q.get("enabled")))
+                res_label = GATHER_RESOURCE_LABELS.get(str(q.get("resource")), "Comida")
+                row["resource"].set(res_label)
+                try:
+                    row["res_menu"].set(res_label)
+                except Exception:
+                    pass
+                lvl = str(max(1, min(8, int(q.get("level", 1)))))
+                row["level"].set(lvl)
+                try:
+                    row["lvl_menu"].set(lvl)
+                except Exception:
+                    pass
+            inst = self.selected_instance()
+            self._gather_ui_farm = inst.name if inst else None
+        finally:
+            self._suppress_gather_persist = False
+        self._update_gather_status_label()
+
+    def _update_gather_status_label(self) -> None:
+        lbl = getattr(self, "gather_status", None)
+        if lbl is None:
+            return
+        from src.vision.gather_ui import GATHER_RESOURCE_LABELS, enabled_gather_queues
+
+        queues = self._gather_queues_from_ui()
+        active = enabled_gather_queues({"gather_queues": queues})
         inst = self.selected_instance()
-        queues: list = []
-        if inst:
-            bucket = (self.config_data.get("instances") or {}).get(inst.name) or {}
-            ensure_characters(bucket)
-            char = active_character(bucket)
-            queues = char.get("gather_queues") or bucket.get("gather_queues") or []
-        if not queues:
-            queues = self.config_data.get("gather_queues") or []
-        self._apply_gather_queues_to_ui(normalize_gather_queues(queues))
+        name = inst.display_name if inst else "—"
+        if not active:
+            lbl.configure(
+                text=f"Farm: {name} — nenhuma fila ativa.",
+                text_color=T.AMBER,
+            )
+            return
+        parts = [
+            f"{GATHER_RESOURCE_LABELS.get(q['resource'], q['resource'])} T{q['level']}"
+            for q in active
+        ]
+        lbl.configure(
+            text=f"Farm: {name} — {len(active)}/5 ativas ({', '.join(parts)})",
+            text_color=T.GREEN,
+        )
 
     def _build_buildings_module(self, parent) -> None:
         """Aba Construções: status/CH/slots; ações principais ficam na barra acima das abas."""
@@ -1200,6 +1361,7 @@ class BotApp(ctk.CTk):
         self._refresh_train_panel()
         self._refresh_train_tier_vars()
         self._refresh_train_tier_cal_status()
+        self._refresh_gather_panel()
         self._refresh_config_panel()
 
     def _save_city_hall_level(self) -> None:
@@ -1224,28 +1386,29 @@ class BotApp(ctk.CTk):
     def _on_modules_changed(self) -> None:
         self._persist_module_flags()
         save_config(self.config_data)
+        parts = []
         if hasattr(self, "module_train") and self.module_train.get():
-            self.append_log("app", "Módulo ativo: treino.")
-        else:
-            self.append_log("app", "Módulo treino desligado.")
+            parts.append("treino")
+        if hasattr(self, "module_gather") and self.module_gather.get():
+            parts.append("coletas")
+        self.append_log(
+            "app",
+            "Módulos: " + (", ".join(parts) if parts else "nenhum") + ".",
+        )
 
     def _persist_module_flags(self) -> None:
         from src.engine.modules import sync_modules_from_tasks
 
         tasks = self.config_data.setdefault("tasks", {})
-        # GUI atual: só treino. Outros módulos ficam desligados até refazer as abas.
         tasks["upgrade"] = False
-        tasks["gather"] = False
         tasks["research"] = False
         tasks["barbarians"] = False
         if hasattr(self, "module_train"):
             tasks["train"] = bool(self.module_train.get())
-        else:
-            tasks["train"] = True
+        if hasattr(self, "module_gather"):
+            tasks["gather"] = bool(self.module_gather.get())
         if hasattr(self, "module_upgrade"):
             self.module_upgrade.set(False)
-        if hasattr(self, "module_gather"):
-            self.module_gather.set(False)
         sync_modules_from_tasks(self.config_data)
 
     def _sync_config(self) -> None:
@@ -1266,8 +1429,7 @@ class BotApp(ctk.CTk):
             char["city_hall"] = ch
             bucket["city_hall"] = ch
         if selected and hasattr(self, "gather_rows"):
-            # Filas são editadas na janela; só espelha o que já está no config
-            pass
+            self._persist_gather_queues()
         self._persist_module_flags()
         self._persist_train_tiers()
         save_config(self.config_data)
@@ -1711,31 +1873,52 @@ class BotApp(ctk.CTk):
             self.append_log("app", "Selecione uma conta antes de iniciar.")
             return
 
+        from src.vision.gather_ui import enabled_gather_queues
+
         want_train = bool(getattr(self, "module_train", None) and self.module_train.get())
-        if not want_train:
-            self.append_log("app", "Ative o módulo Treino de tropas antes de iniciar.")
+        want_gather = bool(getattr(self, "module_gather", None) and self.module_gather.get())
+        if not want_train and not want_gather:
+            self.append_log("app", "Ative Treino e/ou Coletas antes de iniciar.")
             return
 
         points = self._building_points(selected)
         train_marked = sum(1 for n in TRAIN_BUILDINGS if _point_ok(points.get(n)))
-        if train_marked == 0:
+        bucket = (self.config_data.get("instances") or {}).get(selected.name) or {}
+        ensure_characters(bucket)
+        char = active_character(bucket)
+        queues = enabled_gather_queues(char) or enabled_gather_queues(bucket) or enabled_gather_queues(
+            self.config_data
+        )
+
+        run_train = want_train and train_marked > 0
+        run_gather = want_gather and bool(queues)
+
+        if want_train and train_marked == 0:
             self.append_log(
                 selected.name,
-                "Nenhum campo marcado — use a aba Treino → Marcar campos de treino.",
+                "Treino ativo, mas nenhum campo marcado — aba Treino.",
             )
+        if want_gather and not queues:
+            self.append_log(
+                selected.name,
+                "Coletas ativas, mas nenhuma fila ligada — aba Coletas.",
+            )
+        if not run_train and not run_gather:
+            self.append_log(selected.name, "Nada para executar — configure Treino ou Coletas.")
             return
 
         tasks = self.config_data.setdefault("tasks", {})
         for name in list(tasks.keys()):
             tasks[name] = False
         tasks["popups"] = True
-        tasks["train"] = True
+        tasks["train"] = run_train
+        tasks["gather"] = run_gather
         if hasattr(self, "module_train"):
-            self.module_train.set(True)
+            self.module_train.set(want_train)
+        if hasattr(self, "module_gather"):
+            self.module_gather.set(want_gather)
         if hasattr(self, "module_upgrade"):
             self.module_upgrade.set(False)
-        if hasattr(self, "module_gather"):
-            self.module_gather.set(False)
 
         for name, b in (self.config_data.get("instances") or {}).items():
             b["enabled"] = name == selected.name
@@ -1750,9 +1933,14 @@ class BotApp(ctk.CTk):
         self.start_btn.configure(state="disabled")
         self.stop_btn.configure(state="normal")
         self._set_status_pill(True)
+        parts = ["popups"]
+        if run_train:
+            parts.append(f"treino({train_marked})")
+        if run_gather:
+            parts.append(f"coleta({len(queues)} filas)")
         self.append_log(
             "app",
-            f"Bot iniciado em {selected.display_name} — tarefas: popups, treino({train_marked}).",
+            f"Bot iniciado em {selected.display_name} — tarefas: {', '.join(parts)}.",
         )
         self.append_log("app", "Console ao vivo: cada clique, tecla e status aparecem aqui.")
 
