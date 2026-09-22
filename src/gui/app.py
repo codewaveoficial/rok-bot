@@ -280,9 +280,9 @@ class BotApp(ctk.CTk):
         self.back_btn.configure(state="normal" if self.wizard_step > 0 else "disabled")
         if self.wizard_step >= 2:
             self.next_btn.configure(state="disabled", text="Pronto")
-            self._refresh_buildings_panel()
-            self._refresh_gather_panel()
             self._refresh_train_panel()
+            self._refresh_train_tier_vars()
+            self._refresh_config_panel()
         else:
             self.next_btn.configure(state="normal", text="Próximo →")
 
@@ -312,7 +312,7 @@ class BotApp(ctk.CTk):
         self.refresh_instances()
 
     def _build_bot_tab(self, parent) -> None:
-        """Etapa Bot: Treino em destaque, painel limpo."""
+        """Etapa Bot: abas Treino + Configuração (outros módulos voltam depois)."""
         shared = ctk.CTkFrame(
             parent, fg_color=T.SURFACE_2, corner_radius=12, border_width=1, border_color=T.BORDER
         )
@@ -353,114 +353,42 @@ class BotApp(ctk.CTk):
 
         ctk.CTkLabel(
             shared,
-            text="1) Selecione a farm  ·  2) Marque o treino  ·  3) Ative o módulo  ·  4) Iniciar",
+            text="1) Selecione a farm  ·  2) Aba Treino: marque campos  ·  3) Iniciar",
             text_color=T.MUTED,
             font=ctk.CTkFont(family=T.FONT_UI, size=12),
             anchor="w",
         ).pack(fill="x", padx=14, pady=(0, 6))
 
         modules = ctk.CTkFrame(shared, fg_color="transparent")
-        modules.pack(fill="x", padx=14, pady=(0, 4))
+        modules.pack(fill="x", padx=14, pady=(0, 12))
         ctk.CTkLabel(
             modules,
-            text="Módulos:",
+            text="Módulo ativo:",
             font=ctk.CTkFont(family=T.FONT_UI, weight="bold"),
             text_color=T.TEXT,
         ).pack(side="left", padx=(0, 12))
         tasks_cfg = self.config_data.get("tasks") or {}
         self.module_train = ctk.BooleanVar(value=bool(tasks_cfg.get("train", True)))
-        self.module_upgrade = ctk.BooleanVar(value=bool(tasks_cfg.get("upgrade", False)))
-        self.module_gather = ctk.BooleanVar(value=bool(tasks_cfg.get("gather", False)))
-        for text_label, var in (
-            ("Treino", self.module_train),
-            ("Construções", self.module_upgrade),
-            ("Coletas", self.module_gather),
-        ):
-            ctk.CTkCheckBox(
-                modules,
-                text=text_label,
-                variable=var,
-                command=self._on_modules_changed,
-                width=120,
-                fg_color=T.GREEN,
-                hover_color=T.GREEN_DARK,
-                border_color=T.BORDER,
-                text_color=T.TEXT,
-            ).pack(side="left", padx=(0, 10))
-
-        actions_bar = ctk.CTkFrame(shared, fg_color="transparent")
-        actions_bar.pack(fill="x", padx=14, pady=(4, 12))
-        ctk.CTkButton(
-            actions_bar,
-            text="Marcar treino",
-            width=150,
-            height=36,
-            command=self.calibrate_train_fields,
-            fg_color=T.GREEN_DARK,
-            hover_color=T.GREEN,
-            font=ctk.CTkFont(family=T.FONT_UI, weight="bold"),
-            corner_radius=10,
-        ).pack(side="left", padx=(0, 8))
-        ctk.CTkButton(
-            actions_bar,
-            text="Abrir marcação",
-            width=140,
-            height=36,
-            command=self.calibrate_selected,
-            fg_color=T.SURFACE_3,
-            hover_color=T.BORDER,
-            corner_radius=10,
-        ).pack(side="left", padx=(0, 8))
-        ctk.CTkButton(
-            actions_bar,
-            text="Filas de coleta",
-            width=140,
-            height=36,
-            command=self._open_gather_window,
-            fg_color=T.SURFACE_3,
-            hover_color=T.BORDER,
-            corner_radius=10,
-        ).pack(side="left", padx=(0, 8))
-        ctk.CTkButton(
-            actions_bar,
-            text="Limpar marcas",
-            width=120,
-            height=36,
-            command=self._clear_all_marks,
-            fg_color=T.SURFACE_3,
-            hover_color=T.RED_DARK,
-            corner_radius=10,
-        ).pack(side="left", padx=(0, 8))
-        ctk.CTkButton(
-            actions_bar,
-            text="Capturar template",
-            width=150,
-            height=36,
-            command=self.open_template_capture,
-            fg_color=T.SURFACE_3,
-            hover_color=T.BORDER,
-            corner_radius=10,
-        ).pack(side="left", padx=(0, 8))
-        ctk.CTkButton(
-            actions_bar,
-            text="Testar ADB",
-            width=110,
-            height=36,
-            command=self.test_selected,
-            fg_color=T.SURFACE_3,
-            hover_color=T.BORDER,
-            corner_radius=10,
-        ).pack(side="left", padx=(0, 8))
-        ctk.CTkButton(
-            actions_bar,
-            text="Ajustar 1280×720",
-            width=140,
-            height=36,
-            command=self.fix_display_size,
-            fg_color=T.SURFACE_3,
-            hover_color=T.BORDER,
-            corner_radius=10,
+        # Outros módulos ocultos até refazer a GUI deles
+        self.module_upgrade = ctk.BooleanVar(value=False)
+        self.module_gather = ctk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            modules,
+            text="Treino de tropas",
+            variable=self.module_train,
+            command=self._on_modules_changed,
+            width=160,
+            fg_color=T.GREEN,
+            hover_color=T.GREEN_DARK,
+            border_color=T.BORDER,
+            text_color=T.TEXT,
         ).pack(side="left")
+        ctk.CTkLabel(
+            modules,
+            text="  ·  Coletas / construções voltam em breve",
+            text_color=T.DIM,
+            font=ctk.CTkFont(family=T.FONT_UI, size=11),
+        ).pack(side="left", padx=(8, 0))
 
         body = ctk.CTkFrame(parent, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
@@ -498,80 +426,276 @@ class BotApp(ctk.CTk):
         )
         self.bot_tabs.pack(fill="both", expand=True)
         tab_train = self.bot_tabs.add("Treino")
-        tab_buildings = self.bot_tabs.add("Construções")
-        tab_collect = self.bot_tabs.add("Coletas")
-        tab_peace = self.bot_tabs.add("Paz")
+        tab_config = self.bot_tabs.add("Configuração")
         self.bot_tabs.set("Treino")
 
         self._build_train_module(tab_train)
-        self._build_buildings_module(tab_buildings)
-        self._build_gather_module(tab_collect)
-        self._build_placeholder_module(
-            tab_peace,
-            "Manutenção da paz",
-            "Bárbaros e manutenção da paz — em breve.",
-        )
+        self._build_config_module(tab_config)
 
     def _build_train_module(self, parent) -> None:
         from src.engine.modules import module_use_zoom
 
         zoom_on = module_use_zoom(self.config_data, "train")
-        wrap = ctk.CTkFrame(parent, fg_color="transparent")
-        wrap.pack(fill="both", expand=True, padx=14, pady=14)
+        wrap = ctk.CTkScrollableFrame(parent, fg_color="transparent")
+        wrap.pack(fill="both", expand=True, padx=8, pady=8)
+
         ctk.CTkLabel(
             wrap,
             text="Treino de tropas",
             font=ctk.CTkFont(family=T.FONT_UI, size=16, weight="bold"),
             text_color=T.GOLD,
-        ).pack(anchor="w")
+        ).pack(anchor="w", padx=6, pady=(6, 0))
         ctk.CTkLabel(
             wrap,
             text=(
                 f"Zoom: {'ligado' if zoom_on else 'desligado'} · "
-                "Marque os 4 campos na mesma vista que o bot usa. "
+                "Marque os 4 campos na mesma vista da cidade (sem zoom). "
                 "Marque também um lugar VAZIO (grama) para desmarcar sem acertar a taberna."
             ),
             text_color=T.MUTED,
-            wraplength=520,
+            wraplength=560,
             justify="left",
             anchor="w",
-        ).pack(anchor="w", pady=(4, 12))
+        ).pack(anchor="w", padx=6, pady=(4, 14))
+
+        actions = ctk.CTkFrame(wrap, fg_color="transparent")
+        actions.pack(fill="x", padx=6, pady=(0, 8))
         ctk.CTkButton(
-            wrap,
+            actions,
             text="Marcar campos de treino",
-            width=220,
+            width=210,
             height=40,
             command=self.calibrate_train_fields,
             fg_color=T.GREEN,
             hover_color=T.GREEN_DARK,
             font=ctk.CTkFont(family=T.FONT_UI, weight="bold"),
             corner_radius=10,
-        ).pack(anchor="w")
+        ).pack(side="left", padx=(0, 8))
         ctk.CTkButton(
-            wrap,
+            actions,
             text="Marcar lugar vazio",
-            width=220,
+            width=180,
             height=40,
             command=self.calibrate_empty_click,
             fg_color=T.GREEN_DARK,
             hover_color=T.GREEN,
             font=ctk.CTkFont(family=T.FONT_UI, weight="bold"),
             corner_radius=10,
-        ).pack(anchor="w", pady=(10, 0))
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            actions,
+            text="Limpar marcas",
+            width=130,
+            height=40,
+            command=self._clear_train_marks,
+            fg_color=T.SURFACE_3,
+            hover_color=T.RED_DARK,
+            corner_radius=10,
+        ).pack(side="left")
+
+        status_box = ctk.CTkFrame(
+            wrap, fg_color=T.SURFACE_3, corner_radius=10, border_width=1, border_color=T.BORDER
+        )
+        status_box.pack(fill="x", padx=6, pady=(8, 6))
+        ctk.CTkLabel(
+            status_box,
+            text="Status das marcações",
+            font=ctk.CTkFont(family=T.FONT_UI, size=13, weight="bold"),
+            text_color=T.TEXT,
+        ).pack(anchor="w", padx=12, pady=(10, 4))
         self.train_status_label = ctk.CTkLabel(
-            wrap,
+            status_box,
             text="Nenhum campo marcado ainda.",
             text_color=T.DIM,
             anchor="w",
+            wraplength=540,
+            justify="left",
         )
-        self.train_status_label.pack(anchor="w", pady=(14, 0))
+        self.train_status_label.pack(anchor="w", padx=12, pady=(0, 4))
         self.train_button_status = ctk.CTkLabel(
-            wrap,
+            status_box,
             text="Lugar vazio: não marcado.",
             text_color=T.DIM,
             anchor="w",
+            wraplength=540,
+            justify="left",
         )
-        self.train_button_status.pack(anchor="w", pady=(6, 0))
+        self.train_button_status.pack(anchor="w", padx=12, pady=(0, 12))
+
+        # Escolha de tropa / tier por campo
+        tiers_box = ctk.CTkFrame(
+            wrap, fg_color=T.SURFACE_3, corner_radius=10, border_width=1, border_color=T.BORDER
+        )
+        tiers_box.pack(fill="x", padx=6, pady=(10, 6))
+        ctk.CTkLabel(
+            tiers_box,
+            text="Tropa a treinar (tier)",
+            font=ctk.CTkFont(family=T.FONT_UI, size=13, weight="bold"),
+            text_color=T.TEXT,
+        ).pack(anchor="w", padx=12, pady=(10, 2))
+        ctk.CTkLabel(
+            tiers_box,
+            text="O bot clica neste tier no painel antes de TREINAR. Se estiver bloqueado, tenta T1.",
+            text_color=T.MUTED,
+            wraplength=540,
+            justify="left",
+            anchor="w",
+        ).pack(anchor="w", padx=12, pady=(0, 8))
+
+        from src.vision.train_ui import TRAIN_UNIT_LABELS, preferred_train_tiers
+
+        self.train_tier_vars: dict[str, ctk.StringVar] = {}
+        current = preferred_train_tiers(self._train_tiers_source())
+        for building in TRAIN_BUILDINGS:
+            row = ctk.CTkFrame(tiers_box, fg_color="transparent")
+            row.pack(fill="x", padx=12, pady=3)
+            unit = TRAIN_UNIT_LABELS.get(building, building)
+            field = TRAIN_BUILDING_LABELS.get(building, building)
+            ctk.CTkLabel(
+                row,
+                text=f"{unit}  ({field})",
+                width=220,
+                anchor="w",
+                text_color=T.TEXT,
+            ).pack(side="left")
+            var = ctk.StringVar(value=f"T{current.get(building, 1)}")
+            self.train_tier_vars[building] = var
+            menu = ctk.CTkOptionMenu(
+                row,
+                values=["T1", "T2", "T3", "T4", "T5"],
+                variable=var,
+                width=80,
+                height=30,
+                command=lambda _v, b=building: self._on_train_tier_changed(b),
+                fg_color=T.SURFACE_2,
+                button_color=T.GREEN_DARK,
+                button_hover_color=T.GREEN,
+                dropdown_fg_color=T.SURFACE_2,
+                corner_radius=8,
+            )
+            menu.pack(side="right")
+
+        cal_row = ctk.CTkFrame(tiers_box, fg_color="transparent")
+        cal_row.pack(fill="x", padx=12, pady=(10, 4))
+        ctk.CTkButton(
+            cal_row,
+            text="Calibrar ícones T1–T5",
+            width=200,
+            height=34,
+            command=self.calibrate_train_tiers,
+            fg_color=T.GREEN_DARK,
+            hover_color=T.GREEN,
+            font=ctk.CTkFont(family=T.FONT_UI, weight="bold"),
+            corner_radius=8,
+        ).pack(side="left")
+        self.train_tier_cal_status = ctk.CTkLabel(
+            cal_row,
+            text="",
+            text_color=T.DIM,
+            anchor="w",
+        )
+        self.train_tier_cal_status.pack(side="left", padx=(12, 0))
+        ctk.CTkLabel(
+            tiers_box,
+            text=(
+                "Abra o painel TREINAMENTO no jogo, clique no botão e marque T1→T5 "
+                "na ordem (esquerda→direita). Ou capture templates train_tier_t1…t5."
+            ),
+            text_color=T.MUTED,
+            wraplength=540,
+            justify="left",
+            anchor="w",
+        ).pack(anchor="w", padx=12, pady=(0, 10))
+        self._refresh_train_tier_cal_status()
+
+    def _build_config_module(self, parent) -> None:
+        wrap = ctk.CTkScrollableFrame(parent, fg_color="transparent")
+        wrap.pack(fill="both", expand=True, padx=8, pady=8)
+
+        ctk.CTkLabel(
+            wrap,
+            text="Configuração",
+            font=ctk.CTkFont(family=T.FONT_UI, size=16, weight="bold"),
+            text_color=T.GOLD,
+        ).pack(anchor="w", padx=6, pady=(6, 0))
+        ctk.CTkLabel(
+            wrap,
+            text=(
+                "Ferramentas da farm selecionada: ADB, resolução da janela e captura "
+                "de templates em src/assets/pt/."
+            ),
+            text_color=T.MUTED,
+            wraplength=560,
+            justify="left",
+            anchor="w",
+        ).pack(anchor="w", padx=6, pady=(4, 14))
+
+        row1 = ctk.CTkFrame(wrap, fg_color="transparent")
+        row1.pack(fill="x", padx=6, pady=(0, 8))
+        ctk.CTkButton(
+            row1,
+            text="Testar ADB",
+            width=150,
+            height=40,
+            command=self.test_selected,
+            fg_color=T.SURFACE_3,
+            hover_color=T.BORDER,
+            corner_radius=10,
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            row1,
+            text="Ajustar 1280×720",
+            width=160,
+            height=40,
+            command=self.fix_display_size,
+            fg_color=T.SURFACE_3,
+            hover_color=T.BORDER,
+            corner_radius=10,
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            row1,
+            text="Capturar template",
+            width=170,
+            height=40,
+            command=self.open_template_capture,
+            fg_color=T.GREEN_DARK,
+            hover_color=T.GREEN,
+            font=ctk.CTkFont(family=T.FONT_UI, weight="bold"),
+            corner_radius=10,
+        ).pack(side="left")
+
+        tips = ctk.CTkFrame(
+            wrap, fg_color=T.SURFACE_3, corner_radius=10, border_width=1, border_color=T.BORDER
+        )
+        tips.pack(fill="x", padx=6, pady=(10, 6))
+        ctk.CTkLabel(
+            tips,
+            text="Templates de treino",
+            font=ctk.CTkFont(family=T.FONT_UI, size=13, weight="bold"),
+            text_color=T.TEXT,
+        ).pack(anchor="w", padx=12, pady=(10, 4))
+        ctk.CTkLabel(
+            tips,
+            text=(
+                "Na cidade sem zoom, recorte o hex flutuante de cada campo "
+                "(train_menu_barracks / archery / stable / siege) e o botão TREINAR "
+                "(train_confirm). Guia: src/assets/pt/LEIA-ME.txt"
+            ),
+            text_color=T.MUTED,
+            wraplength=540,
+            justify="left",
+            anchor="w",
+        ).pack(anchor="w", padx=12, pady=(0, 8))
+        self.config_status_label = ctk.CTkLabel(
+            tips,
+            text="",
+            text_color=T.DIM,
+            anchor="w",
+            wraplength=540,
+            justify="left",
+        )
+        self.config_status_label.pack(anchor="w", padx=12, pady=(0, 12))
+        self._refresh_config_panel()
 
     def _build_placeholder_module(self, parent, title: str, message: str) -> None:
         wrap = ctk.CTkFrame(parent)
@@ -667,6 +791,8 @@ class BotApp(ctk.CTk):
         self._refresh_gather_panel()
 
     def _refresh_gather_panel(self) -> None:
+        if not hasattr(self, "gather_status"):
+            return
         from src.vision.gather_ui import normalize_gather_queues
 
         inst = self.selected_instance()
@@ -738,6 +864,58 @@ class BotApp(ctk.CTk):
         char = active_character(bucket)
         return dict(char.get("building_points") or bucket.get("building_points") or {})
 
+    def _train_tiers_source(self) -> dict[str, Any]:
+        """Config efetiva da farm (personagem ativo) para ler/gravar train_tiers."""
+        inst = self.selected_instance()
+        if not inst:
+            return self.config_data
+        bucket = (self.config_data.get("instances") or {}).get(inst.name) or {}
+        ensure_characters(bucket)
+        char = active_character(bucket)
+        # Prefere o dict do personagem; senão o da instância
+        if isinstance(char.get("train_tiers"), dict):
+            return char
+        return bucket
+
+    def _refresh_train_tier_vars(self) -> None:
+        vars_map = getattr(self, "train_tier_vars", None)
+        if not vars_map:
+            return
+        from src.vision.train_ui import preferred_train_tiers
+
+        current = preferred_train_tiers(self._train_tiers_source())
+        for building, var in vars_map.items():
+            var.set(f"T{current.get(building, 1)}")
+
+    def _on_train_tier_changed(self, building: str) -> None:
+        self._persist_train_tiers()
+        from src.vision.train_ui import TRAIN_UNIT_LABELS
+
+        var = (getattr(self, "train_tier_vars", {}) or {}).get(building)
+        tier = var.get() if var is not None else "?"
+        unit = TRAIN_UNIT_LABELS.get(building, building)
+        self.append_log("app", f"Treino: {unit} → {tier}")
+
+    def _persist_train_tiers(self) -> None:
+        vars_map = getattr(self, "train_tier_vars", None)
+        if not vars_map:
+            return
+        inst = self.selected_instance()
+        if not inst:
+            return
+        from src.vision.train_ui import clamp_train_tier
+
+        tiers: dict[str, int] = {}
+        for building, var in vars_map.items():
+            raw = str(var.get() or "T1").upper().replace("T", "")
+            tiers[building] = clamp_train_tier(raw, 1)
+        bucket = self.config_data.setdefault("instances", {}).setdefault(inst.name, {})
+        ensure_characters(bucket)
+        char = active_character(bucket)
+        char["train_tiers"] = dict(tiers)
+        bucket["train_tiers"] = dict(tiers)
+        save_config(self.config_data)
+
     def _refresh_train_panel(self) -> None:
         lbl = getattr(self, "train_status_label", None)
         btn_lbl = getattr(self, "train_button_status", None)
@@ -779,6 +957,55 @@ class BotApp(ctk.CTk):
                         text="Lugar vazio: não marcado — clique numa grama sem prédio.",
                         text_color=T.AMBER,
                     )
+
+    def _refresh_config_panel(self) -> None:
+        lbl = getattr(self, "config_status_label", None)
+        if lbl is None:
+            return
+        inst = self.selected_instance()
+        if not inst:
+            lbl.configure(text="Selecione uma farm à esquerda.", text_color=T.DIM)
+            return
+        from src.paths import ASSETS
+
+        lang = str(self.config_data.get("game_language") or "pt")
+        asset_dir = ASSETS / lang
+        needed = (
+            "train_menu_barracks",
+            "train_menu_archery",
+            "train_menu_stable",
+            "train_menu_siege",
+            "train_confirm",
+        )
+        present = sum(1 for n in needed if (asset_dir / f"{n}.png").exists())
+        lbl.configure(
+            text=(
+                f"Farm: {inst.display_name} ({inst.serial}) · "
+                f"{inst.resolution_label} · templates treino {present}/{len(needed)} em assets/{lang}/"
+            ),
+            text_color=T.GREEN if present == len(needed) else T.AMBER,
+        )
+
+    def _clear_train_marks(self) -> None:
+        """Remove só as marcas dos 4 campos de treino + lugar vazio."""
+        inst = self.selected_instance()
+        if not inst:
+            self.append_log("app", "Selecione uma conta antes.")
+            return
+        bucket = self.config_data.setdefault("instances", {}).setdefault(inst.name, {})
+        ensure_characters(bucket)
+        char = active_character(bucket)
+        points = dict(char.get("building_points") or bucket.get("building_points") or {})
+        for name in TRAIN_BUILDINGS:
+            points.pop(name, None)
+        char["building_points"] = points
+        bucket["building_points"] = dict(points)
+        ui = dict(bucket.get("ui_points") or {})
+        ui.pop("empty_click", None)
+        bucket["ui_points"] = ui
+        save_config(self.config_data)
+        self._refresh_train_panel()
+        self.append_log(inst.name, "Marcações de treino limpas (campos + lugar vazio).")
 
     def _refresh_buildings_panel(self) -> None:
         if not hasattr(self, "buildings_status"):
@@ -913,9 +1140,10 @@ class BotApp(ctk.CTk):
         if hasattr(self, "ch_var"):
             self.ch_var.set(str(int(char.get("city_hall", bucket.get("city_hall", 1)))))
         self.append_log("app", f"Conta selecionada: {inst.name}")
-        self._refresh_buildings_panel()
-        self._refresh_gather_panel()
         self._refresh_train_panel()
+        self._refresh_train_tier_vars()
+        self._refresh_train_tier_cal_status()
+        self._refresh_config_panel()
 
     def _save_city_hall_level(self) -> None:
         inst = self.selected_instance()
@@ -939,28 +1167,28 @@ class BotApp(ctk.CTk):
     def _on_modules_changed(self) -> None:
         self._persist_module_flags()
         save_config(self.config_data)
-        parts = []
-        if hasattr(self, "module_upgrade") and self.module_upgrade.get():
-            parts.append("construções")
-        if hasattr(self, "module_gather") and self.module_gather.get():
-            parts.append("coletas")
         if hasattr(self, "module_train") and self.module_train.get():
-            parts.append("treino")
-        self.append_log(
-            "app",
-            "Módulos: " + (", ".join(parts) if parts else "nenhum ativo") + ".",
-        )
+            self.append_log("app", "Módulo ativo: treino.")
+        else:
+            self.append_log("app", "Módulo treino desligado.")
 
     def _persist_module_flags(self) -> None:
         from src.engine.modules import sync_modules_from_tasks
 
         tasks = self.config_data.setdefault("tasks", {})
-        if hasattr(self, "module_upgrade"):
-            tasks["upgrade"] = bool(self.module_upgrade.get())
-        if hasattr(self, "module_gather"):
-            tasks["gather"] = bool(self.module_gather.get())
+        # GUI atual: só treino. Outros módulos ficam desligados até refazer as abas.
+        tasks["upgrade"] = False
+        tasks["gather"] = False
+        tasks["research"] = False
+        tasks["barbarians"] = False
         if hasattr(self, "module_train"):
             tasks["train"] = bool(self.module_train.get())
+        else:
+            tasks["train"] = True
+        if hasattr(self, "module_upgrade"):
+            self.module_upgrade.set(False)
+        if hasattr(self, "module_gather"):
+            self.module_gather.set(False)
         sync_modules_from_tasks(self.config_data)
 
     def _sync_config(self) -> None:
@@ -984,6 +1212,7 @@ class BotApp(ctk.CTk):
             # Filas são editadas na janela; só espelha o que já está no config
             pass
         self._persist_module_flags()
+        self._persist_train_tiers()
         save_config(self.config_data)
 
     def _log_tag(self, message: str) -> str:
@@ -1275,6 +1504,75 @@ class BotApp(ctk.CTk):
 
         threading.Thread(target=work, daemon=True).start()
 
+    def calibrate_train_tiers(self) -> None:
+        """Marca T1…T5 no painel TREINAMENTO (clique na ordem esquerda→direita)."""
+        inst = self.selected_instance()
+        if not inst:
+            self.append_log("app", "Selecione uma farm na lista.")
+            return
+        self._sync_config()
+        self.append_log(
+            inst.name,
+            "Abra o painel TREINAMENTO no jogo (com os 5 círculos de tier visíveis). Capturando em 2s...",
+        )
+        try:
+            self.withdraw()
+        except Exception:
+            pass
+
+        def work() -> None:
+            import time
+
+            time.sleep(2.0)
+            try:
+                device = self._device_for(inst)
+                device.connect()
+                array = device.screenshot()
+            except Exception as exc:
+                def _fail() -> None:
+                    try:
+                        self.deiconify()
+                    except Exception:
+                        pass
+                    self.append_log(inst.name, f"Calibrar tiers falhou: {exc}")
+
+                self.after(0, _fail)
+                return
+            self.after(0, lambda: self._open_mark_train_tiers_window(inst, array))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _open_mark_train_tiers_window(self, inst: BlueStacksInstance, array) -> None:
+        try:
+            self.deiconify()
+            self.lift()
+        except Exception:
+            pass
+        win = MarkTrainTiersWindow(self, inst, array, self.config_data, self.append_log)
+        win.lift()
+        win.focus_force()
+
+    def _refresh_train_tier_cal_status(self) -> None:
+        lbl = getattr(self, "train_tier_cal_status", None)
+        if lbl is None:
+            return
+        src = self._train_tiers_source()
+        pts = src.get("train_tier_points") if isinstance(src, dict) else None
+        if isinstance(pts, list) and len(pts) >= 5:
+            lbl.configure(text="Ícones T1–T5 calibrados ✓", text_color=T.GREEN)
+        else:
+            from src.paths import ASSETS
+
+            lang = str(self.config_data.get("game_language") or "pt")
+            asset_dir = ASSETS / lang
+            n = sum(1 for i in range(1, 6) if (asset_dir / f"train_tier_t{i}.png").exists())
+            if n == 5:
+                lbl.configure(text="Templates train_tier_t1…t5 OK", text_color=T.GREEN)
+            elif n > 0:
+                lbl.configure(text=f"Templates tier {n}/5 — complete ou calibre", text_color=T.AMBER)
+            else:
+                lbl.configure(text="Usando layout padrão (calibre se errar)", text_color=T.AMBER)
+
     def _open_mark_empty_click_window(self, inst: BlueStacksInstance, array) -> None:
         try:
             self.deiconify()
@@ -1356,48 +1654,17 @@ class BotApp(ctk.CTk):
             self.append_log("app", "Selecione uma conta antes de iniciar.")
             return
 
-        from src.vision.gather_ui import enabled_gather_queues
-
-        want_upgrade = bool(getattr(self, "module_upgrade", None) and self.module_upgrade.get())
-        want_gather = bool(getattr(self, "module_gather", None) and self.module_gather.get())
         want_train = bool(getattr(self, "module_train", None) and self.module_train.get())
-        if not want_upgrade and not want_gather and not want_train:
-            self.append_log("app", "Ative pelo menos um módulo (Construções, Coletas ou Treino).")
+        if not want_train:
+            self.append_log("app", "Ative o módulo Treino de tropas antes de iniciar.")
             return
 
-        bucket = (self.config_data.get("instances") or {}).get(selected.name) or {}
-        ensure_characters(bucket)
-        char = active_character(bucket)
-        queues = enabled_gather_queues(char) or enabled_gather_queues(bucket) or enabled_gather_queues(
-            self.config_data
-        )
-
         points = self._building_points(selected)
-        marked = sum(1 for n in BUILDINGS if _point_ok(points.get(n)))
         train_marked = sum(1 for n in TRAIN_BUILDINGS if _point_ok(points.get(n)))
-        run_upgrade = want_upgrade
-        run_gather = want_gather and bool(queues)
-        run_train = want_train and train_marked > 0
-
-        if want_gather and not queues:
+        if train_marked == 0:
             self.append_log(
                 selected.name,
-                "Coletas marcadas, mas nenhuma fila ativa — configure em Abrir filas de coleta.",
-            )
-        if want_upgrade and marked == 0:
-            self.append_log(
-                selected.name,
-                "Construções marcadas, mas nenhum prédio calibrado — use Abrir marcação.",
-            )
-        if want_train and train_marked == 0:
-            self.append_log(
-                selected.name,
-                "Treino ativo, mas nenhum campo marcado — use Marcar treino (quartel/arqueiros/estábulo/cerco).",
-            )
-        if not run_upgrade and not run_gather and not run_train:
-            self.append_log(
-                selected.name,
-                "Nada para executar — configure o módulo ativo (prédios, filas ou treino).",
+                "Nenhum campo marcado — use a aba Treino → Marcar campos de treino.",
             )
             return
 
@@ -1405,15 +1672,13 @@ class BotApp(ctk.CTk):
         for name in list(tasks.keys()):
             tasks[name] = False
         tasks["popups"] = True
-        tasks["upgrade"] = run_upgrade
-        tasks["gather"] = run_gather
-        tasks["train"] = run_train
-        if hasattr(self, "module_upgrade"):
-            self.module_upgrade.set(want_upgrade)
-        if hasattr(self, "module_gather"):
-            self.module_gather.set(want_gather)
+        tasks["train"] = True
         if hasattr(self, "module_train"):
-            self.module_train.set(want_train)
+            self.module_train.set(True)
+        if hasattr(self, "module_upgrade"):
+            self.module_upgrade.set(False)
+        if hasattr(self, "module_gather"):
+            self.module_gather.set(False)
 
         for name, b in (self.config_data.get("instances") or {}).items():
             b["enabled"] = name == selected.name
@@ -1428,16 +1693,9 @@ class BotApp(ctk.CTk):
         self.start_btn.configure(state="disabled")
         self.stop_btn.configure(state="normal")
         self._set_status_pill(True)
-        parts = ["popups"]
-        if run_upgrade:
-            parts.append(f"construções({marked})")
-        if run_gather:
-            parts.append(f"coleta({len(queues)} filas)")
-        if run_train:
-            parts.append(f"treino({train_marked})")
         self.append_log(
             "app",
-            f"Bot iniciado em {selected.display_name} — tarefas: {', '.join(parts)}.",
+            f"Bot iniciado em {selected.display_name} — tarefas: popups, treino({train_marked}).",
         )
         self.append_log("app", "Console ao vivo: cada clique, tecla e status aparecem aqui.")
 
@@ -1451,6 +1709,154 @@ class BotApp(ctk.CTk):
     def on_close(self) -> None:
         self.stop_event.set()
         self._sync_config()
+        self.destroy()
+
+
+class MarkTrainTiersWindow(ctk.CTkToplevel):
+    """Marca T1…T5 no painel TREINAMENTO (5 cliques, esquerda→direita)."""
+
+    def __init__(
+        self,
+        master: BotApp,
+        instance: BlueStacksInstance,
+        screenshot,
+        config_data: dict[str, Any],
+        log_fn,
+    ) -> None:
+        super().__init__(master)
+        self.instance = instance
+        self.config_data = config_data
+        self.log_fn = log_fn
+        self.points: list[list[float]] = []
+        self.markers: list = []
+        self.title(f"Calibrar tiers T1–T5 — {instance.display_name}")
+        self.geometry("1100x720")
+        self.minsize(900, 600)
+        self.transient(master)
+
+        tip = ctk.CTkFrame(self)
+        tip.pack(fill="x", padx=12, pady=(12, 6))
+        ctk.CTkLabel(
+            tip,
+            text="Clique nos 5 círculos de tropa na ordem: T1 → T2 → T3 → T4 → T5 (esquerda→direita).",
+            font=ctk.CTkFont(size=14, weight="bold"),
+        ).pack(anchor="w", padx=10, pady=(10, 2))
+        ctk.CTkLabel(
+            tip,
+            text="O painel TREINAMENTO deve estar aberto na captura. Clique em Reiniciar para recomeçar.",
+            text_color="#9aa4b2",
+        ).pack(anchor="w", padx=10, pady=(0, 8))
+        self.status = ctk.CTkLabel(
+            tip, text="Próximo: T1", text_color="#f0c36a", anchor="w"
+        )
+        self.status.pack(fill="x", padx=10, pady=(0, 8))
+        btns = ctk.CTkFrame(tip, fg_color="transparent")
+        btns.pack(fill="x", padx=10, pady=(0, 8))
+        ctk.CTkButton(btns, text="Reiniciar", width=100, command=self._reset).pack(
+            side="left", padx=(0, 8)
+        )
+        ctk.CTkButton(
+            btns,
+            text="Salvar",
+            width=100,
+            command=self._save,
+            fg_color="#2e7d32",
+            hover_color="#1b5e20",
+        ).pack(side="left")
+
+        from tkinter import Canvas
+
+        wrap = ctk.CTkFrame(self)
+        wrap.pack(fill="both", expand=True, padx=12, pady=6)
+        self.canvas = Canvas(wrap, highlightthickness=0, bg="#111")
+        self.canvas.pack(padx=4, pady=4)
+        self.canvas.bind("<Button-1>", self._on_click)
+
+        image = Image.fromarray(screenshot)
+        self.origin_w, self.origin_h = image.size
+        max_w, max_h = 980, 560
+        self.scale = min(1.0, max_w / self.origin_w, max_h / self.origin_h)
+        shown = image.resize(
+            (int(self.origin_w * self.scale), int(self.origin_h * self.scale))
+        )
+        self.tk_image = ImageTk.PhotoImage(shown)
+        self.canvas.config(width=shown.width, height=shown.height)
+        self.canvas.create_image(0, 0, anchor="nw", image=self.tk_image)
+
+        bucket = config_data.setdefault("instances", {}).setdefault(instance.name, {})
+        existing = bucket.get("train_tier_points")
+        if isinstance(existing, list) and len(existing) >= 5:
+            for i, pt in enumerate(existing[:5]):
+                if _point_ok(pt):
+                    self.points.append([float(pt[0]), float(pt[1])])
+                    self._draw_marker(float(pt[0]), float(pt[1]), i + 1)
+            self.status.configure(
+                text="Já calibrado — clique Salvar ou Reiniciar para marcar de novo"
+            )
+
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.after(50, self.lift)
+
+    def _reset(self) -> None:
+        for m in self.markers:
+            self.canvas.delete(m)
+        self.markers.clear()
+        self.points.clear()
+        self.status.configure(text="Próximo: T1")
+
+    def _draw_marker(self, nx: float, ny: float, tier: int) -> None:
+        x = nx * self.origin_w * self.scale
+        y = ny * self.origin_h * self.scale
+        r = 12
+        oval = self.canvas.create_oval(
+            x - r, y - r, x + r, y + r, outline="#00e676", width=2
+        )
+        txt = self.canvas.create_text(
+            x, y, text=f"T{tier}", fill="#00e676", font=("Segoe UI", 10, "bold")
+        )
+        self.markers.extend([oval, txt])
+
+    def _on_click(self, event) -> None:
+        if self.scale <= 0 or len(self.points) >= 5:
+            return
+        nx = max(0.0, min(1.0, event.x / (self.origin_w * self.scale)))
+        ny = max(0.0, min(1.0, event.y / (self.origin_h * self.scale)))
+        self.points.append([round(nx, 4), round(ny, 4)])
+        tier = len(self.points)
+        self._draw_marker(nx, ny, tier)
+        if tier < 5:
+            self.status.configure(text=f"Marcado T{tier} — próximo: T{tier + 1}")
+        else:
+            self.status.configure(text="T1–T5 marcados — clique Salvar")
+
+    def _save(self) -> None:
+        if len(self.points) < 5:
+            self.status.configure(text=f"Faltam {5 - len(self.points)} clique(s) — T1→T5")
+            return
+        # Garante ordem esquerda→direita
+        ordered = sorted(self.points, key=lambda p: p[0])
+        bucket = self.config_data.setdefault("instances", {}).setdefault(
+            self.instance.name, {}
+        )
+        bucket["train_tier_points"] = [list(p) for p in ordered]
+        ensure_characters(bucket)
+        char = active_character(bucket)
+        char["train_tier_points"] = [list(p) for p in ordered]
+        save_config(self.config_data)
+        self.log_fn(
+            self.instance.name,
+            "Tiers T1–T5 calibrados: "
+            + ", ".join(f"T{i+1}=({p[0]:.3f},{p[1]:.3f})" for i, p in enumerate(ordered)),
+        )
+        self.status.configure(text="Salvo! Pode fechar esta janela.")
+        master = self.master
+        if isinstance(master, BotApp):
+            master._refresh_train_tier_cal_status()
+
+    def _on_close(self) -> None:
+        master = self.master
+        if isinstance(master, BotApp):
+            master._refresh_train_tier_cal_status()
         self.destroy()
 
 

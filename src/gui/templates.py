@@ -21,6 +21,11 @@ TEMPLATE_CHOICES = [
     "train_menu_siege",
     "train_confirm",
     "train_speedup",
+    "train_tier_t1",
+    "train_tier_t2",
+    "train_tier_t3",
+    "train_tier_t4",
+    "train_tier_t5",
 ]
 
 PRIORITY = set(TEMPLATE_CHOICES)
@@ -34,6 +39,11 @@ TEMPLATE_HINTS = {
     "train_menu_siege": "Prédio da Oficina de cerco (ou hex de treino)",
     "train_confirm": "Só a palavra TREINAR — sem o timer",
     "train_speedup": "Botão ACELERAR (já treinando)",
+    "train_tier_t1": "Painel TREINAMENTO: só o círculo do tier T1 (esquerda)",
+    "train_tier_t2": "Painel TREINAMENTO: só o círculo do tier T2",
+    "train_tier_t3": "Painel TREINAMENTO: só o círculo do tier T3",
+    "train_tier_t4": "Painel TREINAMENTO: só o círculo do tier T4",
+    "train_tier_t5": "Painel TREINAMENTO: só o círculo do tier T5 (direita)",
 }
 
 

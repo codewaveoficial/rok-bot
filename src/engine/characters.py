@@ -86,6 +86,16 @@ def apply_character(instance_cfg: dict[str, Any], character: dict[str, Any]) -> 
         effective["gather_queues"] = deepcopy(queues)
     else:
         effective["gather_queues"] = deepcopy(instance_cfg.get("gather_queues") or [])
+    tiers = character.get("train_tiers")
+    if tiers:
+        effective["train_tiers"] = deepcopy(tiers)
+    else:
+        effective["train_tiers"] = deepcopy(instance_cfg.get("train_tiers") or {})
+    tier_pts = character.get("train_tier_points")
+    if tier_pts:
+        effective["train_tier_points"] = deepcopy(tier_pts)
+    else:
+        effective["train_tier_points"] = deepcopy(instance_cfg.get("train_tier_points") or [])
     effective["character_label"] = character.get("label") or character.get("id")
     effective["kingdom"] = character.get("kingdom", 0)
     effective["character"] = character

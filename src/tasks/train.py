@@ -12,7 +12,6 @@ from src.vision.train_ui import (
     looks_like_train_panel,
     panel_primary_action,
     resolve_treinar_click,
-    tier_click_points,
 )
 
 
@@ -20,10 +19,9 @@ class TrainTask(BaseTask):
     """Treino contínuo nos campos marcados (quartel / arqueiros / estábulo / cerco).
 
     Fluxo por prédio:
-      1. Se barra azul de progresso na cidade → já treinando (pula)
-      2. Clica no ponto calibrado
-      3. Abre o painel pelo ícone radial OU botão alvo do menu inferior
-      4. ACELERAR → pula | TREINAR → clica TREINAR (tier já selecionado)
+      1. Menu com >> → já treinando (pula)
+      2. Abre painel pelo hex/template
+      3. Seleciona o tier configurado na GUI (train_tiers) e clica TREINAR
     """
 
     name = "train"
@@ -472,23 +470,20 @@ class TrainTask(BaseTask):
 
         return False
 
-    def _tier_t1_point(self, shot: np.ndarray) -> tuple[int, int]:
-        """Ponto do tier T1 — layout fixo (detecção por círculo erra e cai no HUD)."""
-        from src.vision.train_ui import TIER_POINTS, TIER_POINTS_1280
+    def _tier_point(
+        self,
+        shot: np.ndarray,
+        tier: int,
+        ctx: TaskContext,
+    ) -> tuple[tuple[int, int], str]:
+        from src.vision.train_ui import resolve_tier_slots
 
-        h, w = shot.shape[:2]
-        nx, ny = TIER_POINTS[0]
-        layout = (int(round(nx * w)), int(round(ny * h)))
-
-        tiers = tier_click_points(shot)
-        if tiers:
-            cx, cy = tiers[-1]  # T5…T1 → último = T1
-            # Só aceita se estiver na faixa plausível de T1 (não no canto das gemas)
-            if 0.48 * w <= cx <= 0.62 * w and 0.14 * h <= cy <= 0.30 * h:
-                return (cx, cy)
-        if w == 1280 and h == 720:
-            return TIER_POINTS_1280[0]
-        return layout
+        slots, src = resolve_tier_slots(
+            shot,
+            matcher=getattr(ctx, "matcher", None),
+            cfg=ctx.instance_cfg,
+        )
+        return slots[max(0, min(4, tier - 1))], src
 
     def _pick_tier_and_train(
         self,
@@ -497,45 +492,39 @@ class TrainTask(BaseTask):
         *,
         building: str | None = None,
     ) -> bool:
-        """Treina no painel aberto.
+        """Seleciona o tier configurado na GUI e clica TREINAR."""
+        from src.vision.train_ui import preferred_train_tiers
 
-        - Quartel / arqueiros / estábulo: TREINAR no tier já selecionado.
-        - Cerco (siege_workshop): sempre seleciona T1 e depois TREINAR.
-        """
         shot = ctx.shot(refresh=True)
         action = panel_primary_action(shot)
         if action == "acelerar":
             ctx.log(f"{label}: painel mostra ACELERAR — não treina.")
             return False
 
-        force_t1 = building == "siege_workshop"
-        if force_t1:
-            t1x, t1y = self._tier_t1_point(shot)
-            ctx.log(f"{label}: cerco → forçando T1 em ({t1x},{t1y})")
-            ctx.tap_xy(t1x, t1y, "tier T1")
-            ctx.wait(0.60)
-            shot = ctx.shot(refresh=True)
-            if panel_primary_action(shot) == "acelerar":
-                ctx.log(f"{label}: após T1 virou ACELERAR — pulando.")
-                return False
-            if self._click_treinar(ctx, shot, label, tier=1):
-                return True
-            ctx.log(f"{label}: TREINAR não disponível após selecionar T1.")
+        tiers = preferred_train_tiers(ctx.instance_cfg)
+        want = tiers.get(building or "", 1) if building else 1
+        (tx, ty), src = self._tier_point(shot, want, ctx)
+        ctx.log(f"{label}: selecionando T{want} ({src}) em ({tx},{ty})")
+        ctx.tap_xy(tx, ty, f"tier T{want}")
+        ctx.wait(0.60)
+        shot = ctx.shot(refresh=True)
+        if panel_primary_action(shot) == "acelerar":
+            ctx.log(f"{label}: após T{want} virou ACELERAR — pulando.")
             return False
-
-        # Demais campos: clica TREINAR direto
-        if self._click_treinar(ctx, shot, label):
+        if self._click_treinar(ctx, shot, label, tier=want):
             return True
 
-        # Tier errado/bloqueado (IR): força T1 e tenta de novo
+        # Tier bloqueado (IR): tenta T1 como fallback
         shot = ctx.shot(refresh=True)
         if (
-            action == "ir"
-            or find_go_button(shot) is not None
-            or panel_primary_action(shot) == "ir"
+            want > 1
+            and (
+                find_go_button(shot) is not None
+                or panel_primary_action(shot) == "ir"
+            )
         ):
-            t1x, t1y = self._tier_t1_point(shot)
-            ctx.log(f"{label}: selecionando T1 em ({t1x},{t1y})")
+            (t1x, t1y), src1 = self._tier_point(shot, 1, ctx)
+            ctx.log(f"{label}: T{want} bloqueado — tentando T1 ({src1}) em ({t1x},{t1y})")
             ctx.tap_xy(t1x, t1y, "tier T1")
             ctx.wait(0.55)
             shot = ctx.shot(refresh=True)
@@ -544,7 +533,7 @@ class TrainTask(BaseTask):
             if self._click_treinar(ctx, shot, label, tier=1):
                 return True
 
-        ctx.log(f"{label}: TREINAR não disponível no painel.")
+        ctx.log(f"{label}: TREINAR não disponível após selecionar T{want}.")
         return False
 
     def _click_treinar(

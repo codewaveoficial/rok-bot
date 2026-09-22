@@ -12,7 +12,7 @@ Painel TREINAMENTO:
 """
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 import cv2
 import numpy as np
@@ -29,6 +29,22 @@ TRAIN_BUILDING_LABELS = {
     "archery_range": "Campo de arqueiros",
     "stable": "Estábulo",
     "siege_workshop": "Oficina de cerco",
+}
+
+# Nome curto na GUI de escolha de tropa/tier
+TRAIN_UNIT_LABELS = {
+    "barracks": "Infantaria",
+    "archery_range": "Arquearia",
+    "stable": "Cavalaria",
+    "siege_workshop": "Cerco",
+}
+
+# Tier padrão por campo (1–5) se o usuário ainda não escolheu
+DEFAULT_TRAIN_TIERS = {
+    "barracks": 1,
+    "archery_range": 1,
+    "stable": 1,
+    "siege_workshop": 1,
 }
 
 # Fallback layout 1280x720 (como yuceltoluyag/Rise-of-Kingdoms-Bot)
@@ -55,6 +71,8 @@ TRAIN_MENU_TEMPLATES = {
 }
 TRAIN_CONFIRM_TEMPLATE = "train_confirm"
 TRAIN_SPEEDUP_TEMPLATE = "train_speedup"
+# Templates opcionais dos ícones de tier no painel (recorte só do círculo T1…T5)
+TRAIN_TIER_TEMPLATES = tuple(f"train_tier_t{i}" for i in range(1, 6))
 
 # Ícones de tier no painel (frações — fallback se resolução ≠ 1280)
 TIER_POINTS = (
@@ -1031,46 +1049,180 @@ def find_train_button(shot: np.ndarray) -> tuple[int, int] | None:
 
 
 def tier_click_points(shot: np.ndarray) -> list[tuple[int, int]]:
-    """Pontos T5…T1 (maior → menor) para clicar no painel."""
+    """Pontos T5…T1 (compat). Prefira detect_train_tier_slots / tier_point_for."""
+    slots = detect_train_tier_slots(shot)
+    if slots is not None:
+        return list(reversed(slots))
     h, w = shot.shape[:2]
-    # Tenta detectar círculos de tier na faixa superior do painel
-    y0, y1 = int(h * 0.12), int(h * 0.32)
-    x0, x1 = int(w * 0.45), int(w * 0.92)
-    region = shot[y0:y1, x0:x1]
-    pts: list[tuple[int, int]] = []
-    if region.size:
-        gray = cv2.cvtColor(region, cv2.COLOR_RGB2GRAY)
-        circles = cv2.HoughCircles(
-            gray,
-            cv2.HOUGH_GRADIENT,
-            dp=1.2,
-            minDist=28,
-            param1=80,
-            param2=22,
-            minRadius=14,
-            maxRadius=36,
-        )
-        if circles is not None:
-            for c in circles[0]:
-                pts.append((int(c[0]) + x0, int(c[1]) + y0))
-            # Agrupa por Y e pega a linha com mais círculos
-            if pts:
-                pts.sort(key=lambda p: p[1])
-                best: list[tuple[int, int]] = []
-                for anchor in pts:
-                    row = [p for p in pts if abs(p[1] - anchor[1]) <= 18]
-                    if len(row) > len(best):
-                        best = row
-                if len(best) >= 3:
-                    best.sort(key=lambda p: p[0])  # T1…Tn esquerda→direita
-                    # Garante 5 slots: se menos, completa com layout
-                    if len(best) >= 5:
-                        return list(reversed(best[-5:]))  # T5→T1
-                    # Usa detectados + layout para os que faltam
-                    layout = [(int(w * nx), int(h * ny)) for nx, ny in reversed(TIER_POINTS)]
-                    return layout
-
     return [
         (int(round(x * w / 1280.0)), int(round(y * h / 720.0)))
         for x, y in reversed(TIER_POINTS_1280)
     ]
+
+
+def detect_train_tier_slots(shot: np.ndarray) -> list[tuple[int, int]] | None:
+    """Detecta os 5 círculos T1…T5 (esquerda→direita) no painel TREINAMENTO.
+
+    Exige geometria rígida — evita gemas/HUD à direita (bug antigo do HoughCircles).
+    """
+    h, w = shot.shape[:2]
+    # Faixa do painel de tropas (não inclui barra de gemas ~x>0.88)
+    y0, y1 = int(h * 0.10), int(h * 0.30)
+    x0, x1 = int(w * 0.46), int(w * 0.84)
+    region = shot[y0:y1, x0:x1]
+    if region.size == 0:
+        return None
+    gray = cv2.cvtColor(region, cv2.COLOR_RGB2GRAY)
+    circles = cv2.HoughCircles(
+        gray,
+        cv2.HOUGH_GRADIENT,
+        dp=1.2,
+        minDist=55,
+        param1=80,
+        param2=22,
+        minRadius=16,
+        maxRadius=40,
+    )
+    if circles is None:
+        return None
+    pts = [(int(c[0]) + x0, int(c[1]) + y0) for c in circles[0]]
+    if len(pts) < 5:
+        return None
+
+    # Linha horizontal com ≥5 círculos
+    pts.sort(key=lambda p: p[1])
+    best: list[tuple[int, int]] = []
+    for anchor in pts:
+        row = [p for p in pts if abs(p[1] - anchor[1]) <= 16]
+        if len(row) > len(best):
+            best = row
+    if len(best) < 5:
+        return None
+    best.sort(key=lambda p: p[0])
+    best = best[:5] if len(best) == 5 else best[-5:]
+
+    xs = [p[0] for p in best]
+    ys = [p[1] for p in best]
+    gaps = [xs[i + 1] - xs[i] for i in range(4)]
+    if min(gaps) < 55 or max(gaps) > 140:
+        return None
+    if max(gaps) - min(gaps) > 35:
+        return None
+    if max(ys) - min(ys) > 22:
+        return None
+    # Ainda dentro da faixa segura (longe das gemas)
+    if xs[0] < int(w * 0.46) or xs[-1] > int(w * 0.86):
+        return None
+    return best
+
+
+def clamp_train_tier(value: Any, default: int = 1) -> int:
+    try:
+        return max(1, min(5, int(value)))
+    except (TypeError, ValueError):
+        return max(1, min(5, int(default)))
+
+
+def preferred_train_tiers(cfg: dict | None) -> dict[str, int]:
+    """Tier 1–5 escolhido por campo (instance_cfg / personagem)."""
+    raw = (cfg or {}).get("train_tiers") or {}
+    out: dict[str, int] = {}
+    for building in TRAIN_BUILDINGS:
+        default = DEFAULT_TRAIN_TIERS.get(building, 1)
+        out[building] = clamp_train_tier(raw.get(building, default), default)
+    return out
+
+
+def layout_tier_points(width: int, height: int) -> list[tuple[int, int]]:
+    """T1…T5 por layout fixo 1280×720 (escala se necessário)."""
+    if width == 1280 and height == 720:
+        return list(TIER_POINTS_1280)
+    return [
+        (int(round(nx * width)), int(round(ny * height)))
+        for nx, ny in TIER_POINTS
+    ]
+
+
+def calibrated_tier_points(
+    cfg: dict | None, width: int, height: int
+) -> list[tuple[int, int]] | None:
+    """Pontos T1…T5 calibrados na GUI (frações 0–1)."""
+    raw = (cfg or {}).get("train_tier_points")
+    if not isinstance(raw, (list, tuple)) or len(raw) < 5:
+        return None
+    pts: list[tuple[int, int]] = []
+    for item in raw[:5]:
+        if not isinstance(item, (list, tuple)) or len(item) < 2:
+            return None
+        try:
+            nx, ny = float(item[0]), float(item[1])
+        except (TypeError, ValueError):
+            return None
+        if not (0.0 <= nx <= 1.0 and 0.0 <= ny <= 1.0):
+            return None
+        pts.append((int(round(nx * width)), int(round(ny * height))))
+    return pts
+
+
+def template_tier_points(shot: np.ndarray, matcher) -> list[tuple[int, int]] | None:
+    """Localiza T1…T5 por templates train_tier_t1…t5 (se existirem)."""
+    if matcher is None:
+        return None
+    h, w = shot.shape[:2]
+    pts: list[tuple[int, int]] = []
+    for i, name in enumerate(TRAIN_TIER_TEMPLATES, start=1):
+        if not matcher.has_template(name):
+            return None
+        # Busca na faixa do painel (evita falso positivo no HUD)
+        match = matcher.find(
+            shot,
+            name,
+            threshold=0.72,
+            allow_small=True,
+            near=(int(w * 0.65), int(h * 0.20)),
+            search_radius=int(min(w, h) * 0.35),
+        )
+        if match is None:
+            return None
+        cx, cy = match.center
+        if cy > int(h * 0.35) or cx < int(w * 0.42) or cx > int(w * 0.88):
+            return None
+        pts.append((cx, cy))
+    # Ordena esquerda→direita e confere ordem T1…T5
+    ordered = sorted(pts, key=lambda p: p[0])
+    if ordered[0][0] >= ordered[-1][0]:
+        return None
+    return ordered
+
+
+def resolve_tier_slots(
+    shot: np.ndarray,
+    *,
+    matcher=None,
+    cfg: dict | None = None,
+) -> tuple[list[tuple[int, int]], str]:
+    """Retorna (T1…T5, origem) — calibração > template > detecção > layout."""
+    h, w = shot.shape[:2]
+    calibrated = calibrated_tier_points(cfg, w, h)
+    if calibrated is not None:
+        return calibrated, "calibrado"
+    templated = template_tier_points(shot, matcher)
+    if templated is not None:
+        return templated, "template"
+    detected = detect_train_tier_slots(shot)
+    if detected is not None:
+        return detected, "detectado"
+    return layout_tier_points(w, h), "layout"
+
+
+def tier_point_for(
+    shot: np.ndarray,
+    tier: int,
+    *,
+    matcher=None,
+    cfg: dict | None = None,
+) -> tuple[int, int]:
+    """Ponto de clique do ícone T1…T5 no painel TREINAMENTO."""
+    tier = clamp_train_tier(tier, 1)
+    slots, _src = resolve_tier_slots(shot, matcher=matcher, cfg=cfg)
+    return slots[tier - 1]

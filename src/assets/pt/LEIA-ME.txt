@@ -11,6 +11,9 @@ Nomes:
   train_menu_siege      = Oficina de cerco
   train_confirm         = só a palavra TREINAR (sem o timer 00:xx:xx)
   train_speedup         = ACELERAR (já treinando)
+  train_tier_t1 … t5    = (opcional) cada círculo de tropa no painel TREINAMENTO
+
+Ou use na GUI: Treino → Calibrar ícones T1–T5 (5 cliques no painel aberto).
 
 Fluxo:
   1) Bot acha o campo pelo template do prédio (ou ponto de Marcar treino)
