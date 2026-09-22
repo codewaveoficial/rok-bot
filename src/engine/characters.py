@@ -27,6 +27,10 @@ def ensure_characters(instance_cfg: dict[str, Any]) -> list[dict[str, Any]]:
     fallback["label"] = instance_cfg.get("label") or "Personagem 1"
     fallback["city_hall"] = int(instance_cfg.get("city_hall", 1))
     fallback["building_points"] = deepcopy(instance_cfg.get("building_points") or {})
+    if instance_cfg.get("train_tiers"):
+        fallback["train_tiers"] = deepcopy(instance_cfg.get("train_tiers") or {})
+    if instance_cfg.get("train_tier_points"):
+        fallback["train_tier_points"] = deepcopy(instance_cfg.get("train_tier_points") or [])
     instance_cfg["characters"] = [fallback]
     instance_cfg.setdefault("switch_characters", False)
     instance_cfg.setdefault("loops_per_character", 8)

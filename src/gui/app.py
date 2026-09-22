@@ -545,6 +545,9 @@ class BotApp(ctk.CTk):
         from src.vision.train_ui import TRAIN_UNIT_LABELS, preferred_train_tiers
 
         self.train_tier_vars: dict[str, ctk.StringVar] = {}
+        self.train_tier_menus: dict[str, ctk.CTkOptionMenu] = {}
+        self._train_tiers_ui_farm: str | None = None
+        self._suppress_tier_persist = False
         current = preferred_train_tiers(self._train_tiers_source())
         for building in TRAIN_BUILDINGS:
             row = ctk.CTkFrame(tiers_box, fg_color="transparent")
@@ -574,6 +577,7 @@ class BotApp(ctk.CTk):
                 corner_radius=8,
             )
             menu.pack(side="right")
+            self.train_tier_menus[building] = menu
 
         cal_row = ctk.CTkFrame(tiers_box, fg_color="transparent")
         cal_row.pack(fill="x", padx=12, pady=(10, 4))
@@ -872,10 +876,42 @@ class BotApp(ctk.CTk):
         bucket = (self.config_data.get("instances") or {}).get(inst.name) or {}
         ensure_characters(bucket)
         char = active_character(bucket)
-        # Prefere o dict do personagem; senão o da instância
-        if isinstance(char.get("train_tiers"), dict):
+        char_tiers = char.get("train_tiers")
+        if isinstance(char_tiers, dict) and char_tiers:
             return char
-        return bucket
+        bucket_tiers = bucket.get("train_tiers")
+        if isinstance(bucket_tiers, dict) and bucket_tiers:
+            return bucket
+        return char if isinstance(char_tiers, dict) else bucket
+
+    def _reload_train_tiers_from_disk(self) -> None:
+        """Garante que train_tiers salvos no config.json voltem para a memória."""
+        inst = self.selected_instance()
+        if not inst:
+            return
+        try:
+            disk = load_config()
+        except Exception:
+            return
+        disk_bucket = (disk.get("instances") or {}).get(inst.name)
+        if not isinstance(disk_bucket, dict):
+            return
+        mem = self.config_data.setdefault("instances", {}).setdefault(inst.name, {})
+        if disk_bucket.get("train_tiers"):
+            mem["train_tiers"] = dict(disk_bucket["train_tiers"])
+        if disk_bucket.get("train_tier_points"):
+            mem["train_tier_points"] = list(disk_bucket["train_tier_points"])
+        ensure_characters(mem)
+        for dch in disk_bucket.get("characters") or []:
+            did = dch.get("id")
+            for mch in mem.get("characters") or []:
+                if mch.get("id") != did:
+                    continue
+                if dch.get("train_tiers"):
+                    mch["train_tiers"] = dict(dch["train_tiers"])
+                if dch.get("train_tier_points"):
+                    mch["train_tier_points"] = list(dch["train_tier_points"])
+                break
 
     def _refresh_train_tier_vars(self) -> None:
         vars_map = getattr(self, "train_tier_vars", None)
@@ -883,11 +919,27 @@ class BotApp(ctk.CTk):
             return
         from src.vision.train_ui import preferred_train_tiers
 
+        self._reload_train_tiers_from_disk()
         current = preferred_train_tiers(self._train_tiers_source())
-        for building, var in vars_map.items():
-            var.set(f"T{current.get(building, 1)}")
+        self._suppress_tier_persist = True
+        try:
+            for building, var in vars_map.items():
+                value = f"T{current.get(building, 1)}"
+                var.set(value)
+                menu = (getattr(self, "train_tier_menus", {}) or {}).get(building)
+                if menu is not None:
+                    try:
+                        menu.set(value)
+                    except Exception:
+                        pass
+            inst = self.selected_instance()
+            self._train_tiers_ui_farm = inst.name if inst else None
+        finally:
+            self._suppress_tier_persist = False
 
     def _on_train_tier_changed(self, building: str) -> None:
+        if getattr(self, "_suppress_tier_persist", False):
+            return
         self._persist_train_tiers()
         from src.vision.train_ui import TRAIN_UNIT_LABELS
 
@@ -897,11 +949,16 @@ class BotApp(ctk.CTk):
         self.append_log("app", f"Treino: {unit} → {tier}")
 
     def _persist_train_tiers(self) -> None:
+        if getattr(self, "_suppress_tier_persist", False):
+            return
         vars_map = getattr(self, "train_tier_vars", None)
         if not vars_map:
             return
         inst = self.selected_instance()
         if not inst:
+            return
+        # Não grava defaults T1 antes de carregar o que estava salvo para esta farm
+        if getattr(self, "_train_tiers_ui_farm", None) != inst.name:
             return
         from src.vision.train_ui import clamp_train_tier
 
