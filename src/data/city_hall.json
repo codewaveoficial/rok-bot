@@ -1,0 +1,56 @@
+{
+  "notes": "Pré-requisitos diretos de City Hall (wiki RoK). O planner usa isso para rush, não para upar prédio aleatório.",
+  "research_priority": [
+    "Masonry",
+    "Engineering",
+    "Mathematics",
+    "Crop Gathering",
+    "Wood Gathering",
+    "Stone Gathering"
+  ],
+  "always_keep_busy": [
+    {"building": "academy", "from_ch": 4, "reason": "Pesquisa nunca pode ficar parada"},
+    {"building": "barracks", "from_ch": 2, "reason": "Treino contínuo"},
+    {"building": "archery_range", "from_ch": 2, "reason": "Treino contínuo"},
+    {"building": "stable", "from_ch": 4, "reason": "Treino contínuo"},
+    {"building": "siege_workshop", "from_ch": 5, "reason": "Treino contínuo"}
+  ],
+  "city_hall_requirements": {
+    "2": [],
+    "3": [{"building": "wall", "level": 2}],
+    "4": [{"building": "wall", "level": 3}],
+    "5": [{"building": "wall", "level": 4}, {"building": "hospital", "level": 4}],
+    "6": [{"building": "wall", "level": 5}, {"building": "scout_camp", "level": 5}],
+    "7": [{"building": "wall", "level": 6}, {"building": "storehouse", "level": 6}],
+    "8": [{"building": "wall", "level": 7}, {"building": "barracks", "level": 7}],
+    "9": [{"building": "wall", "level": 8}, {"building": "alliance_center", "level": 8}],
+    "10": [{"building": "wall", "level": 9}, {"building": "academy", "level": 9}],
+    "11": [{"building": "wall", "level": 10}, {"building": "hospital", "level": 10}],
+    "12": [{"building": "wall", "level": 11}, {"building": "tavern", "level": 11}],
+    "13": [{"building": "wall", "level": 12}],
+    "14": [
+      {"building": "wall", "level": 13},
+      {"building": "alliance_center", "level": 13},
+      {"building": "trading_post", "level": 13}
+    ],
+    "15": [{"building": "wall", "level": 14}, {"building": "scout_camp", "level": 14}],
+    "16": [{"building": "wall", "level": 15}, {"building": "academy", "level": 15}],
+    "17": [{"building": "wall", "level": 16}, {"building": "hospital", "level": 16}],
+    "18": [{"building": "wall", "level": 17}, {"building": "storehouse", "level": 17}],
+    "19": [{"building": "wall", "level": 18}, {"building": "stable", "level": 18}],
+    "20": [{"building": "wall", "level": 19}, {"building": "alliance_center", "level": 19}],
+    "21": [{"building": "wall", "level": 20}, {"building": "academy", "level": 20}],
+    "22": [{"building": "wall", "level": 21}, {"building": "hospital", "level": 21}],
+    "23": [{"building": "wall", "level": 22}],
+    "24": [{"building": "wall", "level": 23}],
+    "25": [{"building": "wall", "level": 24}, {"building": "trading_post", "level": 24}]
+  },
+  "milestones": {
+    "8": "Tropas T2",
+    "11": "3ª march",
+    "16": "Tropas T3 — meta boa de farm",
+    "17": "4ª march",
+    "21": "Tropas T4",
+    "25": "Tropas T5"
+  }
+}

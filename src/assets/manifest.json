@@ -1,0 +1,14 @@
+{
+  "templates": {
+    "city": ["city_button", "map_button"],
+    "train": [
+      "train_menu_barracks",
+      "train_menu_archery",
+      "train_menu_stable",
+      "train_menu_siege",
+      "train_confirm",
+      "train_speedup"
+    ]
+  },
+  "how_to_capture": "Na GUI use Capturar template com a cidade SEM zoom (mesmo zoom do módulo Treino). Recorte e salve em src/assets/<pt|en>/<nome>.png na resolução do emulador (1280x720)."
+}

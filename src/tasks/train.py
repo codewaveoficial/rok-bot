@@ -1,0 +1,614 @@
+from __future__ import annotations
+
+import numpy as np
+
+from src.tasks.base import BaseTask, TaskContext
+from src.vision.train_ui import (
+    TRAIN_BUILDINGS,
+    TRAIN_BUILDING_LABELS,
+    find_go_button,
+    find_radial_speedup_button,
+    find_radial_train_button,
+    looks_like_train_panel,
+    panel_primary_action,
+    resolve_treinar_click,
+    tier_click_points,
+)
+
+
+class TrainTask(BaseTask):
+    """Treino contínuo nos campos marcados (quartel / arqueiros / estábulo / cerco).
+
+    Fluxo por prédio:
+      1. Se barra azul de progresso na cidade → já treinando (pula)
+      2. Clica no ponto calibrado
+      3. Abre o painel pelo ícone radial OU botão alvo do menu inferior
+      4. ACELERAR → pula | TREINAR → clica TREINAR (tier já selecionado)
+    """
+
+    name = "train"
+    title = "Treinar tropas"
+    templates = []
+    use_layout_fallback = True
+    use_city_zoom = False
+
+    def can_run(self, screenshot: np.ndarray, ctx: TaskContext) -> bool:
+        if ctx.is_loading_screen(screenshot):
+            return False
+        if ctx.is_train_panel(screenshot):
+            return True
+        if ctx._looks_like_modal(screenshot):
+            return False
+        points = ctx.instance_cfg.get("building_points") or {}
+        if any(b in points for b in TRAIN_BUILDINGS):
+            return True
+        matcher = getattr(ctx, "matcher", None)
+        if matcher is None:
+            return False
+        from src.vision.train_ui import TRAIN_MENU_TEMPLATES
+
+        return any(
+            matcher.has_template(tpl)
+            for tpl in TRAIN_MENU_TEMPLATES.values()
+        )
+
+    def run(self, screenshot: np.ndarray, ctx: TaskContext) -> bool:
+        ctx.last_screenshot = screenshot
+        ctx.log("Treino: preparando cidade...")
+        if ctx.is_train_panel(screenshot):
+            ctx.log("Fechando painel de treino residual...")
+            ctx.close_train_panel()
+        if not ctx.prepare_city_view(zoom=False):
+            ctx.log("Treino: cidade não disponível.")
+            return False
+
+        points = ctx.instance_cfg.get("building_points") or {}
+        matcher = getattr(ctx, "matcher", None)
+        from src.vision.train_ui import TRAIN_MENU_TEMPLATES
+
+        buildings: list[str] = []
+        for b in TRAIN_BUILDINGS:
+            if b in points:
+                buildings.append(b)
+                continue
+            tpl = TRAIN_MENU_TEMPLATES.get(b)
+            if matcher is not None and tpl and matcher.has_template(tpl):
+                buildings.append(b)
+        if not buildings:
+            ctx.log(
+                "Nenhum campo de treino — marque com Marcar treino "
+                "ou capture train_menu_* do prédio."
+            )
+            return False
+
+        ctx.log(f"Treino: verificando {len(buildings)} campo(s) marcado(s)...")
+        acted = False
+        city_shot = ctx.shot(refresh=True)
+
+        for building in buildings:
+            if ctx.aborted():
+                ctx.log("Treino: interrompido.")
+                break
+            label = TRAIN_BUILDING_LABELS.get(building, building)
+            ctx.log(f"Treino → {label}")
+
+            near = self._building_xy(ctx, building)
+            matcher = getattr(ctx, "matcher", None)
+
+            clicked_at = self._click_train_field(ctx, city_shot, building, near, label)
+            if clicked_at is None:
+                ctx.log(f"{label}: não achei o campo (template nem ponto) — pulei.")
+                continue
+            near = clicked_at
+            ctx.wait(1.10)
+
+            shot = ctx.shot(refresh=True)
+            # Já treinando = menu radial com ícone >> (acelerar) no meio
+            sp = find_radial_speedup_button(
+                shot, near=near, search_radius=180, matcher=matcher
+            )
+            if sp is not None:
+                ctx.log(
+                    f"{label}: ícone >> em ({sp[0]},{sp[1]}) — já treinando, desmarcando."
+                )
+                self._deselect_field(ctx)
+                city_shot = ctx.shot(refresh=True)
+                continue
+            ctx.log(f"{label}: sem ícone >> — tentando abrir treino.")
+
+            opened = self._open_train_panel(ctx, shot, near=near, building=building)
+            if not opened:
+                ctx.log(f"{label}: menu fraco — reclicando prédio...")
+                again = self._click_train_field(
+                    ctx, ctx.shot(refresh=True), building, near, label
+                )
+                if again is not None:
+                    near = again
+                ctx.wait(1.00)
+                shot = ctx.shot(refresh=True)
+                sp = find_radial_speedup_button(
+                    shot, near=near, search_radius=180, matcher=matcher
+                )
+                if sp is not None:
+                    ctx.log(f"{label}: ícone >> após reclique — pulando.")
+                    self._deselect_field(ctx)
+                    city_shot = ctx.shot(refresh=True)
+                    continue
+                opened = self._open_train_panel(
+                    ctx, shot, near=near, building=building
+                )
+            if not opened:
+                ctx.log(f"{label}: não abri o painel de treino — pulei.")
+                self._deselect_field(ctx)
+                city_shot = ctx.shot(refresh=True)
+                continue
+
+            shot = ctx.shot(refresh=True)
+            if not looks_like_train_panel(shot):
+                ctx.log(f"{label}: painel não confirmado após abrir — pulei.")
+                self._deselect_field(ctx)
+                city_shot = ctx.shot(refresh=True)
+                continue
+
+            action = panel_primary_action(shot)
+            # Só corrige ACELERAR→TREINAR se houver slider verde (painel ocioso de verdade)
+            matcher = getattr(ctx, "matcher", None)
+            if action == "acelerar" and matcher is not None:
+                from src.vision.train_ui import (
+                    TRAIN_CONFIRM_TEMPLATE,
+                    _has_quantity_green_slider,
+                )
+
+                if _has_quantity_green_slider(shot):
+                    conf = matcher.find(
+                        shot, TRAIN_CONFIRM_TEMPLATE, threshold=0.72, allow_small=True
+                    )
+                    if conf is not None:
+                        ctx.log(
+                            f"{label}: train_confirm+slider — corrigindo ACELERAR→TREINAR"
+                        )
+                        action = "treinar"
+            ctx.log(f"{label}: botão do painel = {action.upper()}")
+
+            if action == "acelerar":
+                ctx.log(f"{label}: já treinando (ACELERAR) — pulando.")
+                ctx.close_train_panel()
+                self._deselect_field(ctx)
+                city_shot = ctx.shot(refresh=True)
+                continue
+
+            if action in {"treinar", "ir", "unknown"}:
+                if self._pick_tier_and_train(ctx, label, building=building):
+                    acted = True
+                    ctx.log(f"{label}: treino iniciado.")
+                else:
+                    ctx.log(f"{label}: não consegui iniciar treino.")
+
+            ctx.close_train_panel()
+            self._deselect_field(ctx)
+            ctx.wait(0.25)
+            city_shot = ctx.shot(refresh=True)
+
+        if not acted:
+            ctx.log("Treino: nada a fazer (todos ocupados ou sem botão).")
+        else:
+            ctx.log("Treino: ciclo concluído com ação.")
+        return acted
+
+    def _building_xy(self, ctx: TaskContext, name: str) -> tuple[int, int] | None:
+        points = ctx.instance_cfg.get("building_points") or {}
+        pt = points.get(name)
+        if not isinstance(pt, (list, tuple)) or len(pt) < 2:
+            return None
+        w, h = ctx.size()
+        return (int(float(pt[0]) * w), int(float(pt[1]) * h))
+
+    def _click_train_field(
+        self,
+        ctx: TaskContext,
+        shot: np.ndarray,
+        building: str,
+        near: tuple[int, int] | None,
+        label: str,
+    ) -> tuple[int, int] | None:
+        """Clica no campo: ponto marcado (prioridade) → template só perto do ponto.
+
+        Nunca busca template global (falso positivo em missões/HUD).
+        Retorna (x,y) do clique ou None.
+        """
+        from src.vision.train_ui import TRAIN_MENU_TEMPLATES, is_missions_hud_zone
+
+        w, h = ctx.size()
+        matcher = getattr(ctx, "matcher", None)
+        tpl = TRAIN_MENU_TEMPLATES.get(building)
+
+        # 1) Ponto calibrado (Marcar treino) — evita falso positivo em missões
+        if near is not None:
+            if is_missions_hud_zone(near[0], near[1], w, h):
+                ctx.log(f"{label}: ponto marcado na zona de missões — remarque o campo")
+            elif ctx.click_building(building, f"abrir {label}"):
+                ctx.log(f"{label}: campo via ponto marcado @ ({near[0]},{near[1]})")
+                return near
+
+        # 2) Template do ícone flutuante — SOMENTE perto do ponto marcado
+        if matcher is not None and tpl and matcher.has_template(tpl) and near is not None:
+            match = matcher.find(
+                shot,
+                tpl,
+                threshold=0.74,
+                allow_small=True,
+                near=near,
+                search_radius=200,
+            )
+            if match is not None:
+                cx, cy = match.center
+                if is_missions_hud_zone(cx, cy, w, h):
+                    ctx.log(f"{label}: template {tpl} rejeitado (zona missões)")
+                else:
+                    ctx.log(
+                        f"{label}: ícone via template {tpl} ({match.score:.2f}) @ ({cx},{cy})"
+                    )
+                    if ctx.tap_xy(cx, cy, f"abrir {label} [tpl]"):
+                        return (cx, cy)
+
+        # 3) Sem ponto: template global, mas fora da zona de missões
+        if matcher is not None and tpl and matcher.has_template(tpl) and near is None:
+            match = matcher.find(shot, tpl, threshold=0.78, allow_small=True)
+            if match is not None:
+                cx, cy = match.center
+                if not is_missions_hud_zone(cx, cy, w, h) and cy < int(h * 0.78):
+                    ctx.log(
+                        f"{label}: campo via template global {tpl} ({match.score:.2f})"
+                    )
+                    if ctx.tap_xy(cx, cy, f"abrir {label} [tpl]"):
+                        return (cx, cy)
+        return None
+
+    @staticmethod
+    def _template_looks_like_building(matcher, tpl: str) -> bool:
+        """Recorte grande (= prédio) não serve como botão flutuante do menu.
+
+        Hex de menu ~80–130px; o cerco novo tem 121x119 — limiar 120 rejeitava.
+        """
+        img = matcher.load(tpl, allow_small=True)
+        if img is None:
+            return True
+        h, w = img.shape[:2]
+        return max(w, h) > 160 or (w * h) > 22_000
+
+    def _deselect_field(self, ctx: TaskContext) -> None:
+        """Clique em área vazia para desmarcar o prédio antes do próximo campo."""
+        from src.vision.train_ui import (
+            find_floating_train_menu_button,
+            marked_empty_click_point,
+        )
+
+        # 1) Ponto marcado na GUI (grama vazia — evita taberna/missões)
+        w, h = ctx.size()
+        marked = marked_empty_click_point(ctx.instance_cfg, width=w, height=h)
+        if marked is not None:
+            ctx.tap_xy(
+                marked[0],
+                marked[1],
+                "desmarcar (ponto vazio)",
+                ignore_hud_guard=True,
+            )
+            ctx.wait(0.35)
+            shot = ctx.shot(refresh=True)
+            if not looks_like_train_panel(shot):
+                if find_floating_train_menu_button(shot, near=None) is None:
+                    return
+            # Se ainda selecionado, tenta de novo o mesmo ponto
+            ctx.tap_xy(
+                marked[0],
+                marked[1],
+                "desmarcar retry",
+                ignore_hud_guard=True,
+            )
+            ctx.wait(0.30)
+            return
+
+        # 2) Fallback genérico (pode acertar taberna se a cidade for apertada)
+        for nx, ny in ((0.82, 0.55), (0.78, 0.48), (0.85, 0.62)):
+            ctx.tap_ratio(nx, ny, "desmarcar campo", ignore_hud_guard=True)
+            ctx.wait(0.28)
+            shot = ctx.shot(refresh=True)
+            if looks_like_train_panel(shot):
+                continue
+            if find_floating_train_menu_button(shot, near=None) is None:
+                return
+        ctx.wait(0.15)
+
+    def _open_train_panel(
+        self,
+        ctx: TaskContext,
+        shot: np.ndarray,
+        *,
+        near: tuple[int, int] | None,
+        building: str | None = None,
+    ) -> bool:
+        """Abre o painel — fluxo inspirado no Rise-of-Kingdoms-Bot (templates).
+
+        1) Template do botão flutuante do prédio (barracks/archery/…)
+        2) Detecção de hex flutuante perto do prédio
+        3) Offset perto do prédio (nunca Aliança)
+        """
+        from src.vision.train_ui import (
+            TRAIN_MENU_TEMPLATES,
+            find_floating_train_menu_button,
+        )
+
+        # Só confia em "já aberto" se NÃO houver menu radial do prédio à mostra
+        radial = (
+            find_floating_train_menu_button(shot, near=near, search_radius=200)
+            if near is not None
+            else None
+        )
+        if looks_like_train_panel(shot) and radial is None:
+            ctx.log("Painel de treino já aberto.")
+            return True
+        if looks_like_train_panel(shot) and radial is not None:
+            ctx.log("Banner/prédio selecionado — abrindo pelo menu de treino...")
+
+        h = shot.shape[0]
+        matcher = getattr(ctx, "matcher", None)
+
+        # Se o menu mostra >>, este campo já treina — não clicar em treino/espadas
+        if near is not None and find_radial_speedup_button(
+            shot, near=near, search_radius=180, matcher=matcher
+        ):
+            ctx.log("Menu com >> — não abro painel (já treinando).")
+            return False
+
+        # 1) Template do botão flutuante (só perto do prédio; nunca busca global)
+        if matcher is not None and building and near is not None:
+            tpl = TRAIN_MENU_TEMPLATES.get(building)
+            if tpl and matcher.has_template(tpl) and not self._template_looks_like_building(
+                matcher, tpl
+            ):
+                match = matcher.find(
+                    shot,
+                    tpl,
+                    threshold=0.72,
+                    allow_small=True,
+                    near=near,
+                    search_radius=280,
+                )
+                if match is not None:
+                    cx, cy = match.center
+                    from src.vision.train_ui import is_missions_hud_zone
+
+                    ww = shot.shape[1]
+                    # Prédios baixos (cerco) abrem o hex abaixo de 0.78·h — ainda
+                    # acima da barra Aliança. Aceita se perto do prédio.
+                    near_dist2 = (cx - near[0]) ** 2 + (cy - near[1]) ** 2
+                    near_ok = near_dist2 <= 280**2
+                    alliance_floor = int(h * 0.88)
+                    if is_missions_hud_zone(cx, cy, ww, h):
+                        ctx.log(f"Template {tpl} rejeitado (missões) @ ({cx},{cy})")
+                    elif cy >= alliance_floor:
+                        ctx.log(
+                            f"Template {tpl} rejeitado (barra Aliança) @ ({cx},{cy})"
+                        )
+                    elif cy < int(h * 0.78) or near_ok:
+                        ctx.log(
+                            f"Template {tpl} ({match.score:.2f}) em ({cx}, {cy})"
+                        )
+                        ctx.tap_xy(cx, cy, "abrir painel [tpl]")
+                        ctx.wait(0.95)
+                        if looks_like_train_panel(ctx.shot(refresh=True)):
+                            return True
+                    else:
+                        ctx.log(
+                            f"Template {tpl} ({match.score:.2f}) @ ({cx},{cy}) "
+                            "rejeitado (baixo demais sem near)."
+                        )
+                else:
+                    # Diagnóstico: melhor score local (mesmo abaixo do limiar)
+                    probe = matcher.find(
+                        shot,
+                        tpl,
+                        threshold=0.35,
+                        allow_small=True,
+                        near=near,
+                        search_radius=280,
+                    )
+                    if probe is not None:
+                        ctx.log(
+                            f"{tpl}: sem match perto do prédio "
+                            f"(melhor {probe.score:.2f} @ {probe.center}) — "
+                            "hex/offset."
+                        )
+                    else:
+                        ctx.log(
+                            f"{tpl}: sem match perto do prédio — hex/offset."
+                        )
+            elif tpl and matcher.has_template(tpl) and self._template_looks_like_building(
+                matcher, tpl
+            ):
+                ctx.log(
+                    f"{tpl}: recorte grande (prédio) — uso só para achar o campo, "
+                    "não como botão do menu."
+                )
+
+        # 2) Hex flutuante perto do prédio (raio amplo: treino fica à direita do trio)
+        pt = find_floating_train_menu_button(shot, near=near, search_radius=280)
+        if pt is None and near is not None:
+            pt = find_floating_train_menu_button(shot, near=near, search_radius=420)
+        if pt is None:
+            pt = find_radial_train_button(shot, near=near, search_radius=300)
+
+        if pt is not None and pt[1] >= int(h * 0.88):
+            ctx.log(f"Ignorando candidato baixo ({pt[0]}, {pt[1]}) — zona Aliança")
+            pt = None
+
+        if pt is not None:
+            ctx.log(f"Clicando botão treino (flutuante) em ({pt[0]}, {pt[1]})")
+            ctx.tap_xy(pt[0], pt[1], "abrir painel treino")
+            ctx.wait(0.95)
+            if looks_like_train_panel(ctx.shot(refresh=True)):
+                return True
+            ctx.wait(0.45)
+            if looks_like_train_panel(ctx.shot(refresh=True)):
+                return True
+
+        # 3) Offset a partir do prédio (inclui abaixo-direita — menu do cerco)
+        if near is not None:
+            for dx, dy, tag in (
+                (130, 120, "offset treino D"),  # cerco: hex fica abaixo-direita
+                (100, 140, "offset treino E"),
+                (75, -40, "offset treino A"),
+                (95, -25, "offset treino B"),
+                (55, -55, "offset treino C"),
+            ):
+                x, y = near[0] + dx, near[1] + dy
+                if y >= int(h * 0.88):
+                    continue
+                ctx.log(f"Fallback {tag} em ({x}, {y})")
+                ctx.tap_xy(x, y, tag)
+                ctx.wait(0.85)
+                if looks_like_train_panel(ctx.shot(refresh=True)):
+                    return True
+
+        return False
+
+    def _tier_t1_point(self, shot: np.ndarray) -> tuple[int, int]:
+        """Ponto do tier T1 — layout fixo (detecção por círculo erra e cai no HUD)."""
+        from src.vision.train_ui import TIER_POINTS, TIER_POINTS_1280
+
+        h, w = shot.shape[:2]
+        nx, ny = TIER_POINTS[0]
+        layout = (int(round(nx * w)), int(round(ny * h)))
+
+        tiers = tier_click_points(shot)
+        if tiers:
+            cx, cy = tiers[-1]  # T5…T1 → último = T1
+            # Só aceita se estiver na faixa plausível de T1 (não no canto das gemas)
+            if 0.48 * w <= cx <= 0.62 * w and 0.14 * h <= cy <= 0.30 * h:
+                return (cx, cy)
+        if w == 1280 and h == 720:
+            return TIER_POINTS_1280[0]
+        return layout
+
+    def _pick_tier_and_train(
+        self,
+        ctx: TaskContext,
+        label: str,
+        *,
+        building: str | None = None,
+    ) -> bool:
+        """Treina no painel aberto.
+
+        - Quartel / arqueiros / estábulo: TREINAR no tier já selecionado.
+        - Cerco (siege_workshop): sempre seleciona T1 e depois TREINAR.
+        """
+        shot = ctx.shot(refresh=True)
+        action = panel_primary_action(shot)
+        if action == "acelerar":
+            ctx.log(f"{label}: painel mostra ACELERAR — não treina.")
+            return False
+
+        force_t1 = building == "siege_workshop"
+        if force_t1:
+            t1x, t1y = self._tier_t1_point(shot)
+            ctx.log(f"{label}: cerco → forçando T1 em ({t1x},{t1y})")
+            ctx.tap_xy(t1x, t1y, "tier T1")
+            ctx.wait(0.60)
+            shot = ctx.shot(refresh=True)
+            if panel_primary_action(shot) == "acelerar":
+                ctx.log(f"{label}: após T1 virou ACELERAR — pulando.")
+                return False
+            if self._click_treinar(ctx, shot, label, tier=1):
+                return True
+            ctx.log(f"{label}: TREINAR não disponível após selecionar T1.")
+            return False
+
+        # Demais campos: clica TREINAR direto
+        if self._click_treinar(ctx, shot, label):
+            return True
+
+        # Tier errado/bloqueado (IR): força T1 e tenta de novo
+        shot = ctx.shot(refresh=True)
+        if (
+            action == "ir"
+            or find_go_button(shot) is not None
+            or panel_primary_action(shot) == "ir"
+        ):
+            t1x, t1y = self._tier_t1_point(shot)
+            ctx.log(f"{label}: selecionando T1 em ({t1x},{t1y})")
+            ctx.tap_xy(t1x, t1y, "tier T1")
+            ctx.wait(0.55)
+            shot = ctx.shot(refresh=True)
+            if panel_primary_action(shot) == "acelerar":
+                return False
+            if self._click_treinar(ctx, shot, label, tier=1):
+                return True
+
+        ctx.log(f"{label}: TREINAR não disponível no painel.")
+        return False
+
+    def _click_treinar(
+        self,
+        ctx: TaskContext,
+        shot: np.ndarray,
+        label: str,
+        *,
+        tier: int | None = None,
+    ) -> bool:
+        from src.vision.train_ui import TRAIN_CONFIRM_TEMPLATE, _match_template_multiscale
+
+        btn = None
+        matcher = getattr(ctx, "matcher", None)
+        if matcher is not None:
+            multi = _match_template_multiscale(
+                shot,
+                matcher,
+                TRAIN_CONFIRM_TEMPLATE,
+                near=None,
+                search_radius=10**9,
+                threshold=0.70,
+                scales=(0.85, 0.95, 1.00, 1.10, 1.20),
+            )
+            if multi is not None:
+                btn = (multi[0], multi[1])
+                ctx.log(f"{label}: train_confirm tpl ({multi[2]:.2f})")
+            if btn is None:
+                match = matcher.find(
+                    shot,
+                    TRAIN_CONFIRM_TEMPLATE,
+                    threshold=0.70,
+                    allow_small=True,
+                )
+                if match is not None:
+                    btn = match.center
+                    ctx.log(f"{label}: train_confirm ({match.score:.2f})")
+        if btn is None:
+            btn = resolve_treinar_click(shot, ctx.instance_cfg)
+        if btn is None:
+            ctx.log(f"{label}: não localizei o botão TREINAR.")
+            return False
+        # TREINAR fica na metade direita inferior do painel
+        w, h = ctx.size()
+        if btn[0] < int(w * 0.45) or btn[1] < int(h * 0.65):
+            ctx.log(
+                f"{label}: candidato TREINAR suspeito em ({btn[0]},{btn[1]}) — ignorando"
+            )
+            btn = resolve_treinar_click(shot, ctx.instance_cfg)
+            if btn is None or btn[0] < int(w * 0.45) or btn[1] < int(h * 0.65):
+                return False
+        suffix = f" T{tier}" if tier is not None else ""
+        ctx.log(f"{label}: TREINAR{suffix} — clicando em ({btn[0]}, {btn[1]})")
+        ctx.tap_xy(btn[0], btn[1], "TREINAR")
+        ctx.wait(0.70)
+        after = ctx.shot(refresh=True)
+        if panel_primary_action(after) == "acelerar":
+            return True
+        if not looks_like_train_panel(after):
+            return True
+        ctx.tap_xy(btn[0], btn[1], "TREINAR retry")
+        ctx.wait(0.60)
+        after = ctx.shot(refresh=True)
+        ok = panel_primary_action(after) == "acelerar" or not looks_like_train_panel(after)
+        if not ok:
+            ctx.log(f"{label}: clique em TREINAR não confirmou (painel ainda aberto).")
+        return ok

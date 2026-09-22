@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+from typing import Iterable
+
+import cv2
+import numpy as np
+
+
+# pytesseract é opcional — Locator funciona só com templates se ausente
+_TESS_OK: bool | None = None
+
+
+def _tesseract_available() -> bool:
+    global _TESS_OK
+    if _TESS_OK is not None:
+        return _TESS_OK
+    try:
+        import pytesseract  # noqa: F401
+
+        _TESS_OK = True
+    except Exception:
+        _TESS_OK = False
+    return _TESS_OK
+
+
+def _normalize(text: str) -> str:
+    return (
+        text.lower()
+        .replace("á", "a")
+        .replace("ã", "a")
+        .replace("â", "a")
+        .replace("é", "e")
+        .replace("ê", "e")
+        .replace("í", "i")
+        .replace("ó", "o")
+        .replace("ô", "o")
+        .replace("õ", "o")
+        .replace("ú", "u")
+        .replace("ç", "c")
+        .strip()
+    )
+
+
+def find_button_by_text(
+    screenshot_rgb: np.ndarray,
+    labels: Iterable[str],
+    *,
+    roi: object | None = None,
+) -> tuple[int, int, int, int, float] | None:
+    """Procura texto de botão. Retorna (x, y, w, h, score) ou None.
+
+    Usa OCR em blobs azuis (botões RoK) dentro da ROI.
+    """
+    if not _tesseract_available():
+        return None
+    import pytesseract
+
+    h, w = screenshot_rgb.shape[:2]
+    x0 = y0 = 0
+    x1, y1 = w, h
+    if roi is not None and hasattr(roi, "x0"):
+        x0 = int(w * float(roi.x0))  # type: ignore[attr-defined]
+        y0 = int(h * float(roi.y0))  # type: ignore[attr-defined]
+        x1 = int(w * float(roi.x1))  # type: ignore[attr-defined]
+        y1 = int(h * float(roi.y1))  # type: ignore[attr-defined]
+    region = screenshot_rgb[y0:y1, x0:x1]
+    if region.size == 0:
+        return None
+
+    r = region[:, :, 0].astype(np.int16)
+    g = region[:, :, 1].astype(np.int16)
+    b = region[:, :, 2].astype(np.int16)
+    # botões azuis típicos do RoK
+    blue = (b > 120) & (b > r + 25) & (b > g + 15)
+    mask = blue.astype(np.uint8) * 255
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+    wanted = [_normalize(t) for t in labels]
+    best: tuple[int, int, int, int, float] | None = None
+
+    for cnt in contours:
+        bx, by, bw, bh = cv2.boundingRect(cnt)
+        if bw < 50 or bh < 22 or bw > 420 or bh > 120:
+            continue
+        aspect = bw / max(bh, 1)
+        if aspect < 1.4 or aspect > 8.0:
+            continue
+        pad = 2
+        patch = region[
+            max(0, by - pad) : min(region.shape[0], by + bh + pad),
+            max(0, bx - pad) : min(region.shape[1], bx + bw + pad),
+        ]
+        if patch.size == 0:
+            continue
+        gray = cv2.cvtColor(patch, cv2.COLOR_RGB2GRAY)
+        gray = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+        try:
+            text = pytesseract.image_to_string(gray, lang="por+eng", config="--psm 7")
+        except Exception:
+            try:
+                text = pytesseract.image_to_string(gray, config="--psm 7")
+            except Exception:
+                continue
+        norm = _normalize(text)
+        if not norm:
+            continue
+        # Tokenização simples — evita "ir" dentro de "construir"/"confirmar"
+        tokens = [t for t in "".join(ch if ch.isalnum() else " " for ch in norm).split() if t]
+        hit = False
+        score = 0.86
+        for label in wanted:
+            if label in tokens or any(t == label for t in tokens):
+                hit = True
+                score = 0.95
+                break
+            # labels longas ainda podem ser substring
+            if len(label) >= 4 and any(label in t or t in label for t in tokens):
+                hit = True
+                score = 0.90
+                break
+        if not hit:
+            continue
+        cand = (x0 + bx, y0 + by, bw, bh, score)
+        if best is None or score > best[4]:
+            best = cand
+    return best

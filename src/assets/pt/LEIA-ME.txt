@@ -1,0 +1,23 @@
+Templates de TREINO + cidade SEM zoom.
+
+Use a GUI → Capturar template (mesma vista que o módulo Treino, sem zoom).
+
+Nomes:
+  city_button           = botão Cidade (HUD)
+  map_button            = botão Mapa (HUD)
+  train_menu_barracks   = o PRÉDIO do Quartel (ou só o hex de treino depois de clicar)
+  train_menu_archery    = Campo de arqueiros
+  train_menu_stable     = Estábulo
+  train_menu_siege      = Oficina de cerco
+  train_confirm         = só a palavra TREINAR (sem o timer 00:xx:xx)
+  train_speedup         = ACELERAR (já treinando)
+
+Fluxo:
+  1) Bot acha o campo pelo template do prédio (ou ponto de Marcar treino)
+  2) Clica no prédio → menu hexagonal abre
+  3) Clica no ícone de TREINO do menu (visão / offset)
+
+Se capturar o prédio inteiro em train_menu_*: ok para achar o campo.
+Para o menu, o ideal é um recorte pequeno (~60px) só do hex de treino.
+
+Resolução recomendada: 1280x720.

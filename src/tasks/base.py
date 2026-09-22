@@ -1,0 +1,1145 @@
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import Any, Callable
+import random
+import time
+
+import numpy as np
+
+from src.adb.device import AdbDevice
+from src.vision import auto as vision_auto
+from src.vision.auto import ActionKind, AutoHit
+from src.vision.buildings import auto_locate_buildings
+from src.vision.layout import LAYOUT_1280x720
+from src.vision.locator import NO_LAYOUT_NAMES, Locator, Roi
+from src.vision.matcher import MatchResult, TemplateMatcher
+from src.vision.screen_state import ScreenState, classify_screen
+
+LogFn = Callable[[str], None]
+
+CLOSE_POINTS: list[tuple[float, float, str]] = [
+    # X de modal ABAIXO da barra de recursos (nunca y<=0.12 — gemas/VIP/pacotes)
+    (0.78, 0.18, "X modal dir"),
+    (0.72, 0.18, "X modal"),
+    (0.69, 0.20, "X chat-info"),
+]
+
+
+@dataclass
+class TaskContext:
+    device: AdbDevice
+    matcher: TemplateMatcher
+    config: dict[str, Any]
+    instance_cfg: dict[str, Any]
+    log: LogFn
+    last_screenshot: np.ndarray | None = None
+    _locator: Locator | None = None
+
+    @property
+    def locator(self) -> Locator:
+        if self._locator is None:
+            use_ocr = bool(self.config.get("use_ocr_buttons", True))
+            self._locator = Locator(self.matcher, use_ocr=use_ocr)
+        return self._locator
+
+    def delay(self, scale: float = 1.0) -> None:
+        low = int(self.config.get("min_delay_ms", 400))
+        high = int(self.config.get("max_delay_ms", 1200))
+        time.sleep(random.uniform(low, high) / 1000.0 * scale)
+
+    def wait(self, seconds: float) -> None:
+        stop = getattr(self, "stop_event", None)
+        if stop is not None:
+            stop.wait(seconds)
+        else:
+            time.sleep(seconds)
+
+    def aborted(self) -> bool:
+        stop = getattr(self, "stop_event", None)
+        return bool(stop and stop.is_set())
+
+    def shot(self, refresh: bool = False) -> np.ndarray:
+        if refresh or self.last_screenshot is None:
+            self.last_screenshot = self.device.screenshot()
+        return self.last_screenshot
+
+    def size(self, screenshot: np.ndarray | None = None) -> tuple[int, int]:
+        img = screenshot if screenshot is not None else self.shot()
+        h, w = img.shape[:2]
+        return w, h
+
+    def tap_xy(
+        self,
+        x: int,
+        y: int,
+        label: str = "tap",
+        *,
+        quick: bool = False,
+        ignore_hud_guard: bool = False,
+    ) -> bool:
+        # Screenshot fresco: ADB tap e mapeamento Win32 usam o mesmo frame
+        self.shot(refresh=True)
+        w, h = self.size()
+        if not ignore_hud_guard:
+            blocked = self._hud_tap_blocked(x, y, w, h)
+            if blocked:
+                self.log(f"BLOQUEADO {label} em {x},{y} — zona {blocked} (evita gemas/HUD)")
+                return False
+        self.log(f"{label} em {x},{y}")
+        result = self.device.tap(x, y)
+        if result:
+            self.log(str(result))
+        if quick:
+            self.wait(0.08)
+        else:
+            self.delay()
+        self.last_screenshot = None
+        return True
+
+    def tap_ratio(
+        self,
+        nx: float,
+        ny: float,
+        label: str = "tap",
+        *,
+        quick: bool = False,
+        ignore_hud_guard: bool = False,
+    ) -> bool:
+        w, h = self.size()
+        return self.tap_xy(
+            int(round(nx * w)),
+            int(round(ny * h)),
+            label,
+            quick=quick,
+            ignore_hud_guard=ignore_hud_guard,
+        )
+
+    def press_key(self, key: str, label: str | None = None, times: int = 1) -> bool:
+        """Atalho de teclado Win32 na janela do jogo (ex.: B = busca)."""
+        try:
+            result = self.device.press_key(key, times=times)
+            self.log(f"{label or f'tecla {key}'} — {result}")
+            self.last_screenshot = None
+            return True
+        except Exception as exc:
+            self.log(f"Falha tecla {key}: {exc}")
+            return False
+
+    @staticmethod
+    def _hud_tap_blocked(x: int, y: int, w: int, h: int) -> str | None:
+        """Nunca tocar barra de recursos/gemas nem ícones de pacotes (canto topo-direita)."""
+        if w <= 0 or h <= 0:
+            return None
+        nx = x / float(w)
+        ny = y / float(h)
+        if ny < 0.12:
+            return "barra de recursos/gemas"
+        # Só o canto dos ícones de evento/pacote (antes 0.86x0.36 engolia grama da cidade)
+        if nx > 0.92 and ny < 0.26:
+            return "pacotes/eventos (direita)"
+        return None
+
+    def layout_point(self, name: str) -> tuple[float, float] | None:
+        return LAYOUT_1280x720.get(name)
+
+    def building_point(self, name: str) -> tuple[float, float] | None:
+        points = self.instance_cfg.get("building_points") or {}
+        if name in points:
+            p = points[name]
+            if isinstance(p, (list, tuple)) and len(p) >= 2:
+                return float(p[0]), float(p[1])
+        return self.layout_point(name)
+
+    def click_match(self, match: MatchResult, label: str) -> bool:
+        x, y = match.center
+        return self.tap_xy(x, y, f"{label} ({match.score:.2f})")
+
+    def find_ui(
+        self,
+        screenshot: np.ndarray,
+        names: list[str],
+        *,
+        near: tuple[int, int] | None = None,
+        roi: Roi | None = None,
+    ) -> MatchResult | None:
+        """Template multi-escala (bonus). Preferir find_auto / click_auto."""
+        return self.locator.find_any(screenshot, names, roi=roi, near=near)
+
+    def find_auto(
+        self,
+        screenshot: np.ndarray,
+        kind: str | ActionKind,
+        *,
+        near: tuple[int, int] | None = None,
+    ) -> AutoHit | None:
+        use_ocr = bool(self.config.get("use_ocr_buttons", True))
+        return vision_auto.find_action(screenshot, kind, near=near, use_ocr=use_ocr)
+
+    def click_auto(
+        self,
+        screenshot: np.ndarray,
+        kind: str | ActionKind,
+        label: str,
+        *,
+        near: tuple[int, int] | None = None,
+        template_names: list[str] | None = None,
+    ) -> bool:
+        """Visao-first: auto/OCR → template (se houver) → nao usa layout cego."""
+        hit = self.find_auto(screenshot, kind, near=near)
+        if hit is not None:
+            return self.tap_xy(hit.x, hit.y, f"{label} [{hit.source}]")
+        # close especial via detector existente
+        key = kind.value if isinstance(kind, ActionKind) else str(kind)
+        if key == ActionKind.CLOSE.value:
+            red = self.find_red_close_button(screenshot)
+            if red is not None:
+                return self.tap_xy(red[0], red[1], f"{label} [color]")
+        if template_names:
+            match = self.find_ui(screenshot, template_names, near=near)
+            if match:
+                return self.click_match(match, label)
+        return False
+
+    def click_template(self, screenshot: np.ndarray, names: list[str], label: str) -> bool:
+        match = self.find_ui(screenshot, names)
+        if not match:
+            return False
+        return self.click_match(match, label)
+
+    def click_named(
+        self,
+        screenshot: np.ndarray,
+        names: list[str],
+        label: str,
+        *,
+        allow_layout: bool = False,
+        near: tuple[int, int] | None = None,
+    ) -> bool:
+        # Mapeia nomes conhecidos para detectores automaticos primeiro
+        auto_map = {
+            "confirm": ActionKind.CONFIRM,
+            "gather": ActionKind.GATHER,
+            "attack": ActionKind.ATTACK,
+            "march": ActionKind.MARCH,
+            "claim": ActionKind.CLAIM,
+            "collect": ActionKind.CLAIM,
+            "close": ActionKind.CLOSE,
+            "alliance_help": ActionKind.HELP_BADGE,
+            "map_button": ActionKind.MAP_TOGGLE,
+            "city_button": ActionKind.MAP_TOGGLE,
+            "search": ActionKind.SEARCH_HUD,
+        }
+        for name in names:
+            kind = auto_map.get(name)
+            if kind is None:
+                continue
+            if self.click_auto(screenshot, kind, label, near=near, template_names=[name]):
+                return True
+        match = self.find_ui(screenshot, names, near=near)
+        if match:
+            return self.click_match(match, label)
+        if not allow_layout:
+            return False
+        for name in names:
+            if name in NO_LAYOUT_NAMES:
+                continue
+            point = self.layout_point(name)
+            if point is not None:
+                return self.tap_ratio(point[0], point[1], f"{label}/{name} [layout]")
+        return False
+
+    def screen_state(self, screenshot: np.ndarray | None = None) -> ScreenState:
+        shot = screenshot if screenshot is not None else self.shot()
+        return classify_screen(
+            shot,
+            matcher=self.matcher,
+            locator=self.locator,
+            is_loading=self.is_loading_screen(shot),
+            is_city=self.is_in_city(shot),
+            is_map=self.is_on_map(shot),
+            is_overlay=self._looks_like_overlay(shot),
+            is_exit=self.is_exit_dialog(shot),
+        )
+
+    def wait_for_state(
+        self,
+        wanted: ScreenState | set[ScreenState],
+        *,
+        timeout: float = 4.0,
+        poll: float = 0.35,
+    ) -> ScreenState | None:
+        targets = wanted if isinstance(wanted, set) else {wanted}
+        deadline = time.time() + timeout
+        last = ScreenState.UNKNOWN
+        while time.time() < deadline and not self.aborted():
+            last = self.screen_state(self.shot(refresh=True))
+            if last in targets:
+                return last
+            self.wait(poll)
+        return None
+
+    def auto_scan_buildings(self, *, overwrite: bool = False) -> int:
+        """Localiza prédios por template e grava em instance_cfg['building_points']."""
+        if not bool(self.config.get("auto_locate_buildings", True)):
+            return 0
+        shot = self.shot(refresh=True)
+        if not self.is_in_city(shot):
+            return 0
+        existing = dict(self.instance_cfg.get("building_points") or {})
+        found = auto_locate_buildings(
+            shot,
+            self.matcher,
+            existing=existing,
+            overwrite=overwrite,
+        )
+        if not found:
+            return 0
+        existing.update(found)
+        self.instance_cfg["building_points"] = existing
+        self.log(f"Auto-scan prédios: {', '.join(sorted(found.keys()))}")
+        return len(found)
+
+    def click_building(self, name: str, label: str | None = None) -> bool:
+        point = self.building_point(name)
+        if point is None:
+            return False
+        return self.tap_ratio(point[0], point[1], label or f"prédio {name}")
+
+    def _is_blue_button(self, shot: np.ndarray, nx: float, ny: float, radius: int = 14) -> bool:
+        h, w = shot.shape[:2]
+        x, y = int(w * nx), int(h * ny)
+        patch = shot[max(0, y - radius) : min(h, y + radius), max(0, x - radius) : min(w, x + radius)]
+        if patch.size == 0:
+            return False
+        mean = patch.mean(axis=(0, 1))
+        r, g, b = float(mean[0]), float(mean[1]), float(mean[2])
+        return b > r + 20 and b > 110
+
+    def find_color_blobs(
+        self,
+        screenshot: np.ndarray,
+        mask: np.ndarray,
+        *,
+        min_pixels: int = 18,
+        cell: int = 26,
+        limit: int = 8,
+        y0: int = 0,
+        x0: int = 0,
+    ) -> list[tuple[int, int]]:
+        ys, xs = np.where(mask)
+        if len(xs) < min_pixels:
+            return []
+        buckets: dict[tuple[int, int], list[tuple[int, int]]] = {}
+        for yy, xx in zip(ys, xs):
+            key = (yy // cell, xx // cell)
+            buckets.setdefault(key, []).append((xx, yy))
+        points: list[tuple[int, int, int]] = []
+        for pts in buckets.values():
+            if len(pts) < min_pixels:
+                continue
+            cx = int(sum(p[0] for p in pts) / len(pts)) + x0
+            cy = int(sum(p[1] for p in pts) / len(pts)) + y0
+            points.append((len(pts), cx, cy))
+        points.sort(reverse=True)
+        return [(x, y) for _, x, y in points[:limit]]
+
+    def _city_region(self, shot: np.ndarray):
+        h, w = shot.shape[:2]
+        # evita HUD topo/base e barra direita
+        y0, x0 = int(h * 0.18), int(w * 0.18)
+        y1, x1 = int(h * 0.72), int(w * 0.78)
+        return shot[y0:y1, x0:x1], x0, y0
+
+    def find_heal_icons(self, screenshot: np.ndarray | None = None) -> list[tuple[int, int]]:
+        shot = screenshot if screenshot is not None else self.shot()
+        region, x0, y0 = self._city_region(shot)
+        r = region[:, :, 0].astype(np.int16)
+        g = region[:, :, 1].astype(np.int16)
+        b = region[:, :, 2].astype(np.int16)
+        # cruz vermelha do hospital — bem saturada (evita telhado)
+        mask = (r > 200) & (g < 55) & (b < 55) & (r > g + 120)
+        blobs = self.find_color_blobs(shot, mask, min_pixels=12, cell=16, limit=4, x0=x0, y0=y0)
+        if len(blobs) >= 3:
+            ys = [p[1] for p in blobs]
+            if max(ys) - min(ys) < 50:
+                return []
+        return blobs[:2]
+
+    def find_resource_bubbles(self, screenshot: np.ndarray | None = None) -> list[tuple[int, int]]:
+        """Bolhas por cor (visao automatica). Template so como bonus."""
+        shot = screenshot if screenshot is not None else self.shot()
+        auto_hits = vision_auto.find_resource_bubbles(shot)
+        if auto_hits:
+            return [(h.x, h.y) for h in auto_hits]
+        templated: list[tuple[int, int]] = []
+        for name in ("resource_food", "resource_wood", "resource_stone", "resource_gold"):
+            match = self.matcher.find(shot, name)
+            if match:
+                templated.append(match.center)
+        return templated[:10]
+
+    def find_upgrade_arrows(self, screenshot: np.ndarray | None = None) -> list[tuple[int, int]]:
+        shot = screenshot if screenshot is not None else self.shot()
+        return [(h.x, h.y) for h in vision_auto.find_upgrade_arrows(shot)]
+
+    def find_help_icons(self, screenshot: np.ndarray | None = None) -> list[tuple[int, int]]:
+        shot = screenshot if screenshot is not None else self.shot()
+        return [(h.x, h.y) for h in vision_auto.find_help_badges(shot)]
+
+    def _filter_bubble_row(self, points: list[tuple[int, int]]) -> list[tuple[int, int]]:
+        """Remove falso positivo em fileira horizontal (muralha/UI)."""
+        if len(points) < 3:
+            return points
+        ys = [p[1] for p in points]
+        xs = [p[0] for p in points]
+        if max(ys) - min(ys) < 24 and max(xs) - min(xs) > 80:
+            return []
+        if len(points) > 7:
+            return []
+        return points
+
+    def _looks_like_reward_modal(self, shot: np.ndarray) -> bool:
+        h, w = shot.shape[:2]
+        # So faixa laranja típica de PARABÉNS / recompensa — evita falso positivo na cidade.
+        ribbon = shot[int(h * 0.08) : int(h * 0.22), int(w * 0.30) : int(w * 0.70)]
+        if ribbon.size == 0:
+            return False
+        rm = ribbon.mean(axis=(0, 1))
+        r, g, b = float(rm[0]), float(rm[1]), float(rm[2])
+        orange = r > 165 and 80 < g < 160 and b < 100 and r > b + 55 and r > g + 20
+        if not orange:
+            return False
+        # Confirma botão azul abaixo
+        return self._has_blue_confirm_blob(shot)
+
+    def _has_blue_confirm_blob(self, shot: np.ndarray) -> bool:
+        h, w = shot.shape[:2]
+        y0, x0 = int(h * 0.60), int(w * 0.35)
+        region = shot[y0 : int(h * 0.85), x0 : int(w * 0.65)]
+        if region.size == 0:
+            return False
+        r = region[:, :, 0].astype(np.int16)
+        g = region[:, :, 1].astype(np.int16)
+        b = region[:, :, 2].astype(np.int16)
+        mask = (b > 150) & (b > r + 40) & (b > g + 20) & (r < 120)
+        return int(mask.sum()) > 200
+
+    def find_confirm_button(self, screenshot: np.ndarray | None = None) -> tuple[int, int] | None:
+        shot = screenshot if screenshot is not None else self.shot()
+        if self._looks_like_reward_modal(shot):
+            h, w = shot.shape[:2]
+            y0, x0 = int(h * 0.58), int(w * 0.32)
+            region = shot[y0 : int(h * 0.86), x0 : int(w * 0.68)]
+            if region.size == 0:
+                return None
+            r = region[:, :, 0].astype(np.int16)
+            g = region[:, :, 1].astype(np.int16)
+            b = region[:, :, 2].astype(np.int16)
+            mask = (b > 150) & (b > r + 40) & (b > g + 20) & (g > 70) & (r < 120)
+            blobs = self.find_color_blobs(shot, mask, min_pixels=120, cell=28, limit=2, x0=x0, y0=y0)
+            return blobs[0] if blobs else None
+        return self.find_blue_action_button(shot)
+
+    def find_blue_action_button(self, screenshot: np.ndarray | None = None) -> tuple[int, int] | None:
+        """Botao azul grande (curar/treinar/confirmar) na metade inferior."""
+        shot = screenshot if screenshot is not None else self.shot()
+        h, w = shot.shape[:2]
+        y0, x0 = int(h * 0.55), int(w * 0.28)
+        region = shot[y0 : int(h * 0.88), x0 : int(w * 0.78)]
+        if region.size == 0:
+            return None
+        r = region[:, :, 0].astype(np.int16)
+        g = region[:, :, 1].astype(np.int16)
+        b = region[:, :, 2].astype(np.int16)
+        mask = (b > 155) & (b > r + 45) & (b > g + 25) & (r < 110)
+        blobs = self.find_color_blobs(shot, mask, min_pixels=180, cell=30, limit=2, x0=x0, y0=y0)
+        return blobs[0] if blobs else None
+
+    def _looks_like_blue_panel(self, shot: np.ndarray) -> bool:
+        h, w = shot.shape[:2]
+        center = shot[int(h * 0.20) : int(h * 0.75), int(w * 0.22) : int(w * 0.85)]
+        if center.size == 0:
+            return False
+        mean = center.mean(axis=(0, 1))
+        r, g, b = float(mean[0]), float(mean[1]), float(mean[2])
+        green_var = float(center[:, :, 1].var())
+        return bool(b > r + 25 and b > g + 10 and b > 90 and green_var < 2800)
+
+    def find_red_close_button(self, screenshot: np.ndarray | None = None) -> tuple[int, int] | None:
+        """Localiza botao X vermelho de fechar. Exige contexto de overlay (nao telhado/lanternas)."""
+        shot = screenshot if screenshot is not None else self.shot()
+        if not self._looks_like_overlay(shot):
+            return None
+        h, w = shot.shape[:2]
+        r = shot[:, :, 0].astype(np.int16)
+        g = shot[:, :, 1].astype(np.int16)
+        b = shot[:, :, 2].astype(np.int16)
+        # X vermelho saturado (evita telhado/lanterna/muralha)
+        mask = (r > 155) & (g < 85) & (b < 85) & (r > g + 70) & (r > b + 70)
+        mask[: int(h * 0.04), :] = False
+        mask[int(h * 0.26) :, :] = False
+        # Zona segura: X de modal/chat fica entre ~40% e ~82% da largura
+        mask[:, : int(w * 0.42)] = False
+        mask[:, int(w * 0.84) :] = False
+        # Nunca na barra de recursos / ofertas do canto
+        mask[: int(h * 0.11), int(w * 0.70) :] = False
+        ys, xs = np.where(mask)
+        if len(xs) < 18:
+            return None
+        cells: dict[tuple[int, int], list[tuple[int, int]]] = {}
+        for x, y in zip(xs.tolist(), ys.tolist()):
+            cells.setdefault((x // 10, y // 10), []).append((x, y))
+        best = None
+        for pts in cells.values():
+            if len(pts) < 16:
+                continue
+            xs_p = [p[0] for p in pts]
+            ys_p = [p[1] for p in pts]
+            bw = max(xs_p) - min(xs_p)
+            bh = max(ys_p) - min(ys_p)
+            # Botao X e compacto e quase quadrado
+            if bw < 8 or bh < 8 or bw > 36 or bh > 36:
+                continue
+            if abs(bw - bh) > 14:
+                continue
+            cx, cy = int(sum(xs_p) / len(xs_p)), int(sum(ys_p) / len(ys_p))
+            # Vizinhanca deve ter painel claro (pergaminho/modal), nao grama/cidade
+            y0, y1 = max(0, cy - 18), min(h, cy + 18)
+            x0, x1 = max(0, cx - 40), min(w, cx + 10)
+            neigh = shot[y0:y1, x0:x1]
+            if neigh.size == 0:
+                continue
+            nm = neigh.mean(axis=(0, 1))
+            light = float(nm.mean()) > 130
+            score = len(pts) + (40 if light else 0)
+            if best is None or score > best[0]:
+                best = (score, cx, cy)
+        return (best[1], best[2]) if best else None
+
+    def _looks_like_parchment_panel(self, shot: np.ndarray) -> bool:
+        """Correio / pacotes / painel bege central."""
+        h, w = shot.shape[:2]
+        center = shot[int(h * 0.18) : int(h * 0.78), int(w * 0.22) : int(w * 0.82)]
+        if center.size == 0:
+            return False
+        mean = center.mean(axis=(0, 1))
+        r, g, b = float(mean[0]), float(mean[1]), float(mean[2])
+        beige = (r + g + b) / 3.0 > 145 and r > 140 and g > 120 and b < 160 and abs(r - g) < 45
+        if not beige:
+            return False
+        # Borda superior do painel mais escura/contraste
+        top = shot[int(h * 0.12) : int(h * 0.20), int(w * 0.30) : int(w * 0.70)]
+        if top.size == 0:
+            return False
+        return float(top.mean()) < float(center.mean()) + 5
+
+    def is_train_panel(self, screenshot: np.ndarray | None = None) -> bool:
+        """Painel TREINAMENTO DE … (não é popup — não fechar como modal genérico)."""
+        shot = screenshot if screenshot is not None else self.shot()
+        try:
+            from src.vision.train_ui import looks_like_train_panel
+
+            # Só sinais fortes do painel — não usar panel_primary_action sozinho
+            # (evita confundir menu radial com a tela de treino).
+            return looks_like_train_panel(shot)
+        except Exception:
+            return False
+
+    def close_train_panel(self) -> bool:
+        """Fecha o painel de treino pelo X do modal (zona segura)."""
+        shot = self.shot(refresh=True)
+        if not self.is_train_panel(shot):
+            return False
+        # X branco no canto superior-direito do painel de treino
+        for nx, ny, label in (
+            (0.885, 0.105, "X treino"),
+            (0.870, 0.120, "X treino 2"),
+            (0.900, 0.095, "X treino 3"),
+        ):
+            self.tap_ratio(nx, ny, label)
+            self.wait(0.35)
+            if not self.is_train_panel(self.shot(refresh=True)):
+                return True
+        return not self.is_train_panel(self.shot(refresh=True))
+
+    def _looks_like_overlay(self, shot: np.ndarray) -> bool:
+        if self.is_train_panel(shot):
+            return False  # treino não conta como popup bloqueante genérico
+        return (
+            self.is_exit_dialog(shot)
+            or self._looks_like_reward_modal(shot)
+            or self._looks_like_blue_panel(shot)
+            or self._looks_like_alliance_chat(shot)
+            or self._looks_like_parchment_panel(shot)
+        )
+
+    def _looks_like_modal(self, shot: np.ndarray) -> bool:
+        return self._looks_like_overlay(shot)
+
+    def _looks_like_alliance_chat(self, shot: np.ndarray) -> bool:
+        """Painel de chat da aliança cobrindo a metade esquerda (bloqueia toques na cidade)."""
+        h, w = shot.shape[:2]
+        panel = shot[int(h * 0.10) : int(h * 0.85), int(w * 0.10) : int(w * 0.48)]
+        if panel.size == 0:
+            return False
+        mean = panel.mean(axis=(0, 1))
+        r, g, b = float(mean[0]), float(mean[1]), float(mean[2])
+        light = (r + g + b) / 3.0 > 150 and abs(r - g) < 35 and abs(g - b) < 40
+        if not light:
+            return False
+        header = shot[int(h * 0.05) : int(h * 0.12), int(w * 0.12) : int(w * 0.45)]
+        if header.size == 0:
+            return False
+        dark = float((header.mean(axis=2) < 70).mean())
+        return dark > 0.35
+
+    def has_blocking_overlay(self, screenshot: np.ndarray | None = None) -> bool:
+        shot = screenshot if screenshot is not None else self.shot()
+        return self._looks_like_overlay(shot)
+
+    def is_loading_screen(self, screenshot: np.ndarray | None = None) -> bool:
+        """Tela 'Carregando X%' / splash — nao e cidade."""
+        shot = screenshot if screenshot is not None else self.shot()
+        h, w = shot.shape[:2]
+        # barra inferior tipica de loading
+        bar = shot[int(h * 0.82) : int(h * 0.92), int(w * 0.22) : int(w * 0.78)]
+        if bar.size == 0:
+            return False
+        r = bar[:, :, 0].astype(np.int16)
+        g = bar[:, :, 1].astype(np.int16)
+        b = bar[:, :, 2].astype(np.int16)
+        # faixa azul da barra de progresso
+        blue_frac = float(((b > 140) & (b > r + 30) & (b > g + 10)).mean())
+        # splash costuma ter centro bem iluminado e sem HUD de recursos tipico
+        top_right = shot[int(h * 0.02) : int(h * 0.10), int(w * 0.55) : int(w * 0.95)]
+        # na cidade ha icones de recurso; no loading o topo-direita e mais uniforme/escuro ou tip
+        if blue_frac > 0.12:
+            # confirma: sem globo/mapa azul no canto inferior-esquerdo
+            corner = shot[int(h * 0.86) : int(h * 0.98), int(w * 0.02) : int(w * 0.12)]
+            if corner.size == 0:
+                return True
+            cm = corner.mean(axis=(0, 1))
+            looks_like_map_btn = cm[2] > cm[0] + 25 and cm[2] > 110
+            return not looks_like_map_btn
+        return False
+
+    def is_exit_dialog(self, screenshot: np.ndarray | None = None) -> bool:
+        shot = screenshot if screenshot is not None else self.shot()
+        if self.is_loading_screen(shot):
+            return False
+        h, w = shot.shape[:2]
+        left = shot[int(h * 0.55) : int(h * 0.66), int(w * 0.32) : int(w * 0.48)]
+        right = shot[int(h * 0.55) : int(h * 0.66), int(w * 0.52) : int(w * 0.68)]
+        if left.size == 0 or right.size == 0:
+            return False
+        lm = left.mean(axis=(0, 1))
+        rm = right.mean(axis=(0, 1))
+        left_red = lm[0] > lm[2] + 30 and lm[0] > 120
+        right_blue = rm[2] > rm[0] + 20 and rm[2] > 110
+        return bool(left_red and right_blue)
+
+    def _has_builder_hammer(self, shot: np.ndarray, *, strict: bool = False) -> bool:
+        """Martelo da cidade. strict=True exige template (evita falso positivo no mapa)."""
+        from src.vision.locator import Roi
+
+        if self.matcher.has_template("builder_hammer"):
+            hit = self.find_ui(shot, ["builder_hammer"], roi=Roi(0.0, 0.60, 0.18, 0.82))
+            if hit is not None and float(hit.score) >= 0.78:
+                return True
+        if strict:
+            return False
+        # Cor só se não houver sinal claro de mapa
+        if self._find_search_lupa(shot) or self._has_castle_button(shot) or self._map_coord_bar(shot):
+            return False
+        hammer_spots = [
+            (0.04, 0.72),
+            (0.035, 0.70),
+            (0.045, 0.75),
+            (0.04, 0.68),
+            (0.05, 0.73),
+            (0.04, 0.71),
+        ]
+        return any(self._is_blue_button(shot, nx, ny, radius=16) for nx, ny in hammer_spots)
+
+    def _has_map_city_toggle(self, shot: np.ndarray) -> bool:
+        map_spots = [(0.055, 0.92), (0.055, 0.90), (0.06, 0.92), (0.05, 0.925), (0.055, 0.94)]
+        return any(self._is_blue_button(shot, nx, ny) for nx, ny in map_spots)
+
+    def _map_coord_bar(self, shot: np.ndarray) -> bool:
+        """Barra escura de coordenadas no topo (típica do mapa)."""
+        h, w = shot.shape[:2]
+        top = shot[int(h * 0.01) : int(h * 0.09), int(w * 0.22) : int(w * 0.62)]
+        if top.size == 0:
+            return False
+        dark = float((top.mean(axis=2) < 90).mean())
+        bright = float((top.mean(axis=2) > 170).mean())
+        return dark > 0.30 and bright > 0.02
+
+    def _find_search_lupa(self, shot: np.ndarray) -> tuple[int, int] | None:
+        """Lupa no mapa — faixa acima do castelo."""
+        from src.vision.locator import Roi
+
+        roi = Roi(0.0, 0.75, 0.16, 0.88)
+        match = self.find_ui(shot, ["search"], roi=roi)
+        if match is not None and float(match.score) >= 0.75:
+            cx, cy = match.center
+            ny = cy / float(shot.shape[0])
+            if 0.75 <= ny <= 0.88:
+                return int(cx), int(cy)
+
+        hit = self.find_auto(shot, ActionKind.SEARCH_HUD)
+        if hit is not None and hit.score >= 0.75:
+            ny = hit.y / float(shot.shape[0])
+            nx = hit.x / float(shot.shape[1])
+            if 0.75 <= ny <= 0.88 and nx <= 0.16:
+                return hit.x, hit.y
+        return None
+
+    def _has_castle_button(self, shot: np.ndarray) -> bool:
+        """Botão castelo (voltar à cidade) — só no mapa."""
+        from src.vision.locator import Roi
+
+        if not self.matcher.has_template("city_button"):
+            return False
+        hit = self.find_ui(shot, ["city_button"], roi=Roi(0.0, 0.85, 0.18, 1.0))
+        return hit is not None and float(hit.score) >= 0.80
+
+    def fix_view(self, kind: str) -> None:
+        """Trava a vista após uma transição intencional (city/map)."""
+        if kind not in {"city", "map"}:
+            return
+        self._view_hint = kind  # type: ignore[attr-defined]
+        self.log(f"Vista fixada: {kind}")
+
+    def _view_kind_vision(self, shot: np.ndarray) -> str:
+        """Classificação só por visão (sem hint)."""
+        if self.is_loading_screen(shot) or self.is_exit_dialog(shot):
+            return "unknown"
+
+        hammer = self._has_builder_hammer(shot)
+        # Martelo = cidade (prioridade — evita falso “mapa” na cidade)
+        if hammer:
+            return "city"
+
+        # Sinais fortes de mapa
+        if self._has_castle_button(shot):
+            return "map"
+        if self._find_search_lupa(shot) is not None:
+            return "map"
+
+        # Bolhas de recurso = cidade
+        if len(self.find_resource_bubbles(shot)) >= 1:
+            return "city"
+
+        # Barra de coords sozinha é fraca (HUD da cidade também escurece o topo)
+        # Só conta como mapa se NÃO houver toggle+bolhas e houver lupa já checada
+        if self._map_coord_bar(shot) and self._has_castle_button(shot):
+            return "map"
+
+        # Globo / botão inferior sem martelo detectado: assume CIDADE
+        # (no mapa o castelo costuma casar com city_button acima)
+        if self._has_map_city_toggle(shot):
+            return "city"
+        return "unknown"
+
+    def _view_kind(self, shot: np.ndarray) -> str:
+        """Hint de transição; visão forte de cidade sempre vence."""
+        hint = getattr(self, "_view_hint", None)
+        vision = self._view_kind_vision(shot)
+
+        # Martelo / cidade forte sempre manda
+        if vision == "city":
+            self._view_hint = "city"  # type: ignore[attr-defined]
+            return "city"
+
+        if vision == "map":
+            self._view_hint = "map"  # type: ignore[attr-defined]
+            return "map"
+
+        # Hint map só se não houver martelo (nem por cor)
+        if hint == "map":
+            if self._has_builder_hammer(shot):
+                self._view_hint = "city"  # type: ignore[attr-defined]
+                return "city"
+            return "map"
+
+        if hint == "city":
+            return "city"
+        return vision
+
+    def is_in_city(self, screenshot: np.ndarray | None = None) -> bool:
+        shot = screenshot if screenshot is not None else self.shot()
+        return self._view_kind(shot) == "city"
+
+    def is_on_map(self, screenshot: np.ndarray | None = None) -> bool:
+        shot = screenshot if screenshot is not None else self.shot()
+        if self._looks_like_modal(shot):
+            return False
+        return self._view_kind(shot) == "map"
+
+    def clear_ui(self, rounds: int = 6) -> bool:
+        """Fecha overlays. Nunca usa ESC. Nunca clica topo-direita (pacotes/VIP)."""
+        acted = False
+        for i in range(rounds):
+            if self.aborted():
+                break
+            shot = self.shot(refresh=True)
+            if self.is_loading_screen(shot):
+                self.log("Tela de carregamento — aguardando.")
+                self.wait(2.0)
+                continue
+            if self.matcher.find_any(shot, ["captcha", "verify", "verification"]):
+                break
+            # Não destruir painel de treino / upgrade com cliques de "popup"
+            if self.is_train_panel(shot):
+                self.log("Painel de treino aberto — clear_ui não mexe.")
+                break
+            try:
+                from src.vision.upgrade_ui import find_first_ir_button, looks_like_upgrade_panel
+
+                if looks_like_upgrade_panel(shot) or find_first_ir_button(shot) is not None:
+                    self.log("Painel de upgrade/Ir aberto — clear_ui não mexe.")
+                    break
+            except Exception:
+                pass
+            if self.is_exit_dialog(shot):
+                self.tap_ratio(0.60, 0.60, "CANCELAR sair")
+                acted = True
+                self.wait(0.5)
+                continue
+            if self._looks_like_reward_modal(shot):
+                confirm = self.find_confirm_button(shot)
+                if confirm is not None:
+                    self.tap_xy(confirm[0], confirm[1], "CONFIRMAR")
+                else:
+                    self.tap_ratio(0.50, 0.78, "CONFIRMAR fallback")
+                acted = True
+                self.wait(0.45)
+                continue
+            # NÃO usar confirm/claim por cor aqui: o detector de blob azul
+            # clica Ir/Aprimorar do painel de upgrade e inicia obra sem querer.
+            # Só templates reais de fechar / claim, ou X vermelho abaixo.
+            if self.click_named(
+                shot, ["close"], "popup", allow_layout=False
+            ):
+                acted = True
+                self.wait(0.35)
+                continue
+            claim = self.matcher.find_any(shot, ["claim", "collect", "confirm"])
+            if claim is not None and self._looks_like_reward_modal(shot):
+                self.click_match(claim, "popup/claim")
+                acted = True
+                self.wait(0.35)
+                continue
+
+            overlay = self._looks_like_overlay(shot)
+            if overlay:
+                red_x = self.find_red_close_button(shot)
+                if red_x is not None:
+                    self.tap_xy(red_x[0], red_x[1], "X vermelho")
+                    acted = True
+                    self.wait(0.45)
+                    continue
+                if self._looks_like_alliance_chat(shot):
+                    self.tap_ratio(0.50, 0.50, "recolher chat")
+                    acted = True
+                    self.wait(0.4)
+                    continue
+                # Fallback seguro: X de modal (abaixo da barra de recursos/gemas)
+                nx, ny, label = CLOSE_POINTS[i % len(CLOSE_POINTS)]
+                if ny < 0.14 or (ny < 0.16 and nx > 0.70):
+                    self.log(f"Ignorando clique perigoso perto da HUD: {label}")
+                    break
+                self.tap_ratio(nx, ny, label)
+                acted = True
+                self.wait(0.4)
+                continue
+
+            # Cidade/mapa limpos: nao clicar nada
+            if self.is_in_city(shot) or self.is_on_map(shot):
+                break
+            # Estado desconhecido sem overlay: para (evita abrir pacotes)
+            self.log("UI desconhecida sem overlay — nao forco clique.")
+            break
+        return acted
+
+    def go_city(self) -> bool:
+        shot = self.shot(refresh=True)
+        if self.has_blocking_overlay(shot):
+            self.clear_ui(rounds=2)
+        shot = self.shot(refresh=True)
+        for _ in range(8):
+            if not self.is_loading_screen(shot):
+                break
+            self.log("Carregando — aguardando para entrar na cidade...")
+            self.wait(1.2)
+            shot = self.shot(refresh=True)
+        if self.is_loading_screen(shot):
+            self.log("Ainda carregando — nao entro na cidade ainda.")
+            return False
+
+        kind = self._view_kind(shot)
+        self.log(f"Vista atual: {kind}")
+        if kind == "city" or self._has_builder_hammer(shot):
+            self.fix_view("city")
+            self.log("Já está na cidade.")
+            return True
+        if kind != "map":
+            if self._has_map_city_toggle(shot) and self._has_builder_hammer(shot):
+                self.fix_view("city")
+                self.log("Já está na cidade (martelo).")
+                return True
+            # Sem sinal de mapa: não clica
+            if not self._has_castle_button(shot) and not self._find_search_lupa(shot):
+                if self._has_map_city_toggle(shot):
+                    # Ambíguo — se hint diz mapa, precisa clicar; senão assume cidade
+                    if getattr(self, "_view_hint", None) != "map":
+                        self.fix_view("city")
+                        self.log("Já está na cidade (HUD).")
+                        return True
+
+        if kind != "map" and not self._has_castle_button(shot) and not self._find_search_lupa(shot):
+            self.log("Vista indefinida — não clico no castelo às cegas.")
+            return getattr(self, "_view_hint", None) == "city"
+
+        self.log("Entrando na cidade (castelo)...")
+        w, h = self.size(shot)
+        for label, nx, ny, pause in (
+            ("castelo cidade", 0.055, 0.92, 2.0),
+            ("castelo cidade 2", 0.055, 0.90, 2.0),
+        ):
+            self.tap_xy(int(round(w * nx)), int(round(h * ny)), label)
+            self.wait(pause)
+            for _ in range(6):
+                if self.is_loading_screen():
+                    self.wait(1.0)
+                    continue
+                break
+            shot = self.shot(refresh=True)
+            if self._has_builder_hammer(shot) or self._view_kind_vision(shot) == "city":
+                self.fix_view("city")
+                self.log("Voltou para a cidade.")
+                return True
+        self.log("Falha: continua fora da cidade após cliques no castelo.")
+        return False
+
+    def prepare_city_view(self, *, zoom: bool | None = None) -> bool:
+        # Coleta-only: não precisa de zoom; mas NÃO assume mapa sem lupa/castelo
+        tasks = self.config.get("tasks") or {}
+        gather_only = bool(tasks.get("gather")) and not bool(tasks.get("upgrade"))
+        if gather_only:
+            shot = self.shot(refresh=True)
+            vision = self._view_kind_vision(shot)
+            strong_map = (
+                self._find_search_lupa(shot) is not None or self._has_castle_button(shot)
+            )
+            if vision == "map" and not strong_map:
+                vision = "city"
+            if vision in {"city", "map"}:
+                self.fix_view(vision)
+            else:
+                self.fix_view("city")
+                vision = "city"
+            self.log(f"Modo coleta — vista: {vision} (sem forçar zoom).")
+            self.city_view_ready = True  # type: ignore[attr-defined]
+            return True
+
+        shot = self.shot(refresh=True)
+        if self.is_loading_screen(shot):
+            self.log("Carregando — prepare_city_view adiado.")
+            return False
+        if self.has_blocking_overlay(shot):
+            self.clear_ui(rounds=2)
+        if self.is_in_city():
+            self.log("Cidade OK.")
+        elif not self.go_city():
+            self.log("Nao consegui entrar na cidade limpa.")
+            return False
+
+        already = bool(getattr(self, "city_view_ready", False))
+        do_zoom = bool(self.config.get("city_zoom_out", True)) and not already if zoom is None else zoom
+
+        if do_zoom and self.is_in_city():
+            return self._apply_city_zoom()
+        elif self.is_in_city():
+            self.auto_scan_buildings(overwrite=False)
+        return self.is_in_city()
+
+    def prepare_city_view_for_marking(self, *, zoom: bool = True) -> bool:
+        """Marcação de prédios: overlay real; zoom opcional (treino marca sem zoom)."""
+        shot = self.shot(refresh=True)
+        if self.is_loading_screen(shot):
+            self.log("Carregando — marcação adiada.")
+            return False
+        if self.has_blocking_overlay(shot):
+            self.log("Overlay detectado — fechando com cuidado...")
+            self.clear_ui(rounds=2)
+        if self.is_in_city():
+            self.log("Cidade OK para marcar.")
+        elif not self.go_city():
+            self.log("Não consegui entrar na cidade para marcar.")
+            return False
+        if zoom:
+            return self._apply_city_zoom()
+        self.log("Marcação sem zoom.")
+        return self.is_in_city()
+
+    def _apply_city_zoom(self) -> bool:
+        """Aplica o zoom out da cidade (Ctrl+wheel no centro, longe da HUD)."""
+        from src.config import city_zoom_params
+
+        if not self.is_in_city():
+            return False
+        _, steps, delta = city_zoom_params(self.config)
+        self.log(f"Afastando camera (Ctrl+wheel x{steps})...")
+        try:
+            self.shot(refresh=True)
+            zoom_msg = self.device.zoom_out(steps=steps, wheel_delta=delta)
+            self.log(zoom_msg)
+            self.wait(0.9)
+            self.last_screenshot = None
+            # Sem clear_ui agressivo após zoom — só cancela diálogo de sair se aparecer
+            shot = self.shot(refresh=True)
+            if self.is_exit_dialog(shot):
+                self.tap_ratio(0.60, 0.60, "CANCELAR sair")
+                self.wait(0.4)
+            if self.is_on_map():
+                self.log("Zoom foi para o mapa — voltando para a cidade.")
+                self.go_city()
+            if not self.is_in_city():
+                self.log("Saiu da cidade apos zoom - recuperando.")
+                self.go_city()
+            else:
+                self.city_view_ready = True  # type: ignore[attr-defined]
+                self.log("Zoom da cidade aplicado.")
+                self.auto_scan_buildings(overwrite=False)
+        except Exception as exc:
+            self.log(f"Zoom out falhou: {exc}")
+            return False
+        return self.is_in_city()
+
+    def go_map(self) -> bool:
+        shot = self.shot(refresh=True)
+        # Se há martelo, estamos na cidade — ignora hint de mapa
+        if self._has_builder_hammer(shot):
+            self.fix_view("city")
+
+        # Hint map só vale com sinal forte (lupa/castelo)
+        if getattr(self, "_view_hint", None) == "map":
+            if self._find_search_lupa(shot) or self._has_castle_button(shot):
+                self.log("Já está no mapa (vista fixada).")
+                return True
+            if not self._has_builder_hammer(shot) and self._view_kind_vision(shot) == "map":
+                self.log("Já está no mapa (vista fixada).")
+                return True
+            # Hint duvidoso — continua e abre o mapa de verdade
+            self.log("Hint de mapa duvidoso — abrindo o mapa pelo botão.")
+            self._view_hint = "city"  # type: ignore[attr-defined]
+
+        if self.has_blocking_overlay(shot):
+            self.clear_ui(rounds=2)
+        shot = self.shot(refresh=True)
+        kind = self._view_kind(shot)
+        self.log(f"Vista antes do mapa: {kind}")
+        if kind == "map" and (
+            self._find_search_lupa(shot) or self._has_castle_button(shot)
+        ):
+            self.fix_view("map")
+            self.log("Já está no mapa.")
+            return True
+
+        # Partir da cidade
+        if kind != "city":
+            if self._has_builder_hammer(shot) or self._has_map_city_toggle(shot):
+                self.fix_view("city")
+                kind = "city"
+            elif not self.go_city():
+                self.log("Não estou na cidade — não abro o mapa.")
+                return False
+
+        had_hammer = self._has_builder_hammer(self.shot(refresh=True))
+        self.log("Abrindo o mapa...")
+        shot = self.shot(refresh=True)
+        w, h = self.size(shot)
+        # Sempre o botão inferior (globo) — nunca o martelo (~y 0.72)
+        map_y = int(round(h * 0.92))
+        map_x = int(round(w * 0.055))
+        # Preferir template map_button; senão layout fixo baixo
+        clicked = False
+        if self.matcher.has_template("map_button"):
+            from src.vision.locator import Roi
+
+            match = self.find_ui(shot, ["map_button"], roi=Roi(0.0, 0.86, 0.18, 1.0))
+            if match is not None and float(match.score) >= 0.75:
+                clicked = self.tap_xy(int(match.center[0]), int(match.center[1]), "mapa")
+        if not clicked:
+            self.tap_xy(map_x, map_y, "mapa [layout]")
+        self.wait(2.0)
+        for _ in range(10):
+            if not self.is_loading_screen():
+                break
+            self.log("Carregando mapa...")
+            self.wait(0.8)
+
+        shot = self.shot(refresh=True)
+        hammer_now = self._has_builder_hammer(shot)
+
+        if had_hammer and not hammer_now:
+            self.fix_view("map")
+            self.log("Mapa aberto (martelo sumiu).")
+            return True
+        if self._find_search_lupa(shot) or self._has_castle_button(shot):
+            self.fix_view("map")
+            self.log("Mapa aberto.")
+            return True
+        if hammer_now:
+            self.log("Ainda na cidade — retry no botão do mapa (baixo).")
+            self.tap_xy(map_x, map_y, "mapa [retry]")
+            self.wait(2.0)
+            shot = self.shot(refresh=True)
+            if not self._has_builder_hammer(shot):
+                self.fix_view("map")
+                self.log("Mapa aberto no retry.")
+                return True
+
+        if had_hammer and not self._has_builder_hammer(shot):
+            self.fix_view("map")
+            self.log("Mapa assumido após clique.")
+            return True
+
+        # Último recurso: assume mapa se clicamos a partir da cidade
+        if had_hammer or kind == "city":
+            self.fix_view("map")
+            self.log("Mapa assumido (saída da cidade).")
+            return True
+
+        self.log("Falha ao confirmar mapa.")
+        return False
+
+    def dismiss_popups(self, rounds: int = 3) -> bool:
+        return self.clear_ui(rounds=rounds)
+
+
+class BaseTask(ABC):
+    name: str = "task"
+    title: str = "Tarefa"
+    templates: list[str] = []
+    use_layout_fallback: bool = True
+    # Vista da cidade: True = afasta câmera antes; False = marca/roda sem zoom
+    use_city_zoom: bool = False
+
+    def missing_templates(self, matcher: TemplateMatcher) -> list[str]:
+        return [name for name in self.templates if not matcher.has_template(name)]
+
+    def can_run(self, screenshot: np.ndarray, ctx: TaskContext) -> bool:
+        if self.use_layout_fallback:
+            return True
+        if not self.templates:
+            return True
+        return ctx.matcher.find_any(screenshot, self.templates) is not None
+
+    @abstractmethod
+    def run(self, screenshot: np.ndarray, ctx: TaskContext) -> bool:
+        raise NotImplementedError
