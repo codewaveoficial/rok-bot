@@ -51,3 +51,47 @@ def test_invite_is_an_overlay_reason() -> None:
     """_overlay_reason precisa reportar o convite (para o log apontar o motivo)."""
     ctx = TaskContext.__new__(TaskContext)
     assert TaskContext._overlay_reason(ctx, _shot()) == "alliance_invite"
+
+
+class _PopupCtx:
+    """Contexto mínimo para PopupTask.run fechar o convite."""
+
+    def __init__(self, shot: np.ndarray) -> None:
+        self._shot = shot
+        self.taps: list[tuple[int, int, str]] = []
+        self.logs: list[str] = []
+        self.matcher = None
+        self.config = {}
+        self.instance_cfg = {}
+
+    def shot(self, refresh: bool = False):
+        return self._shot
+
+    def tap_xy(self, x: int, y: int, label: str = "", **_kw) -> bool:
+        self.taps.append((x, y, label))
+        return True
+
+    def log(self, message: str) -> None:
+        self.logs.append(message)
+
+    def wait(self, _s: float) -> None:
+        return None
+
+    def clear_ui(self, rounds: int = 2) -> bool:
+        return False
+
+    def is_train_panel(self, _shot=None) -> bool:
+        return False
+
+
+def test_popups_task_closes_the_invite() -> None:
+    from src.tasks.popups import PopupTask
+
+    shot = _shot()
+    ctx = _PopupCtx(shot)
+    # depois do clique o convite some
+    ctx.shot = lambda refresh=False: shot if not ctx.taps else np.zeros_like(shot)
+    did = PopupTask().run(shot, ctx)  # type: ignore[arg-type]
+    assert did is True
+    assert ctx.taps and ctx.taps[0][2] == "fechar convite de aliança"
+    assert any("Convite de aliança fechado" in line for line in ctx.logs)
