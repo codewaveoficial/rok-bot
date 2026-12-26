@@ -1,0 +1,97 @@
+"""Convite de aliança: reconhecer e fechar sem mexer no resto."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from src.tasks.base import TaskContext
+from src.vision.alliance_invite import (
+    find_invite_close,
+    looks_like_alliance_invite,
+)
+
+FIXTURE = Path(__file__).parent / "fixtures" / "invite_map.jpg"
+
+
+def _shot() -> np.ndarray:
+    return np.array(Image.open(FIXTURE).convert("RGB"))
+
+
+def test_detects_invite_on_real_print() -> None:
+    shot = _shot()
+    assert looks_like_alliance_invite(shot) is True
+    assert find_invite_close(shot) is not None
+
+
+def test_close_button_is_the_invite_x_not_the_top_bar() -> None:
+    """O X do convite fica em ~0.18h; a barra de eventos está acima de 0.15h."""
+    x, y = find_invite_close(_shot())
+    assert 0.14 * 720 <= y <= 0.26 * 720, (x, y)
+
+
+def test_plain_map_has_no_invite() -> None:
+    shot = np.zeros((720, 1280, 3), dtype=np.uint8)
+    shot[:, :] = (110, 160, 90)
+    assert looks_like_alliance_invite(shot) is False
+    assert find_invite_close(shot) is None
+
+
+def test_single_blue_button_is_not_an_invite() -> None:
+    """Painel de busca tem um único botão azul: não pode contar como convite."""
+    shot = np.zeros((720, 1280, 3), dtype=np.uint8)
+    shot[:, :] = (110, 160, 90)
+    shot[233:277, 492:620] = (60, 170, 235)
+    assert looks_like_alliance_invite(shot) is False
+
+
+def test_invite_is_an_overlay_reason() -> None:
+    """_overlay_reason precisa reportar o convite (para o log apontar o motivo)."""
+    ctx = TaskContext.__new__(TaskContext)
+    assert TaskContext._overlay_reason(ctx, _shot()) == "alliance_invite"
+
+
+class _PopupCtx:
+    """Contexto mínimo para PopupTask.run fechar o convite."""
+
+    def __init__(self, shot: np.ndarray) -> None:
+        self._shot = shot
+        self.taps: list[tuple[int, int, str]] = []
+        self.logs: list[str] = []
+        self.matcher = None
+        self.config = {}
+        self.instance_cfg = {}
+
+    def shot(self, refresh: bool = False):
+        return self._shot
+
+    def tap_xy(self, x: int, y: int, label: str = "", **_kw) -> bool:
+        self.taps.append((x, y, label))
+        return True
+
+    def log(self, message: str) -> None:
+        self.logs.append(message)
+
+    def wait(self, _s: float) -> None:
+        return None
+
+    def clear_ui(self, rounds: int = 2) -> bool:
+        return False
+
+    def is_train_panel(self, _shot=None) -> bool:
+        return False
+
+
+def test_popups_task_closes_the_invite() -> None:
+    from src.tasks.popups import PopupTask
+
+    shot = _shot()
+    ctx = _PopupCtx(shot)
+    # depois do clique o convite some
+    ctx.shot = lambda refresh=False: shot if not ctx.taps else np.zeros_like(shot)
+    did = PopupTask().run(shot, ctx)  # type: ignore[arg-type]
+    assert did is True
+    assert ctx.taps and ctx.taps[0][2] == "fechar convite de aliança"
+    assert any("Convite de aliança fechado" in line for line in ctx.logs)

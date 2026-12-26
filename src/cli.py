@@ -223,6 +223,85 @@ def cmd_probe(config: dict, name: str | None) -> int:
     return 0
 
 
+def cmd_module(config: dict, name: str, instance: str | None, max_seconds: float) -> int:
+    """Testa UM módulo: pré-requisitos + uma execução, com log do que aconteceu."""
+    from src.engine.module_requirements import blocking, format_requirements, module_requirements
+    from src.tasks import TASKS
+    from src.tasks.base import TaskContext
+    from src.vision.matcher import TemplateMatcher
+
+    task = next((t for t in TASKS if t.name == name), None)
+    if task is None:
+        _print(f"Módulo '{name}' não existe. Disponíveis:")
+        _print("  " + ", ".join(sorted(t.name for t in TASKS)))
+        return 1
+
+    instances = _instances(config)
+    if instance:
+        instances = [i for i in instances if i.name == instance or i.display_name == instance]
+    inst = instances[0] if instances else None
+    icfg = ((config.get("instances") or {}).get(inst.name) or {}) if inst else {}
+    matcher = TemplateMatcher(
+        str(config.get("game_language", "pt")), float(config.get("match_threshold", 0.82))
+    )
+
+    where = f" em {inst.name}" if inst else ""
+    _print(f"== Módulo {task.name} ({task.title}){where} ==")
+    _print("Pré-requisitos:")
+    reqs = module_requirements(
+        task.name, config=config, instance_cfg=icfg, has_template=matcher.has_template
+    )
+    for line in format_requirements(reqs):
+        _print(line)
+    blockers = blocking(reqs)
+    if blockers:
+        _print("\nBLOQUEADO — corrija os itens ✖ acima e rode de novo.")
+        return 1
+    if inst is None:
+        _print("\nSem instância LDPlayer para executar (só o checklist acima).")
+        return 0
+
+    device = AdbDevice(adb_path_from_config(config), instance_serial(inst, config))
+    try:
+        device.connect()
+        if not device.is_online():
+            _print(f"{inst.name}: offline.")
+            return 1
+    except AdbError as exc:
+        _print(f"{inst.name}: {exc}")
+        return 1
+
+    lines: list[str] = []
+
+    def log(_inst: str, msg: str) -> None:
+        line = f"  {msg}"
+        _print(line)
+        lines.append(line)
+
+    ctx = TaskContext(
+        device=device,
+        matcher=matcher,
+        config=config,
+        instance_cfg=icfg,
+        log=log,
+    )
+    ctx.stop_event = threading.Event()
+    shot = device.screenshot()
+    if not task.can_run(shot, ctx):
+        _print("\nCondição do módulo não atendida nesta tela (can_run = False).")
+        _print("Abra a tela esperada pelo módulo e tente de novo.")
+        return 2
+
+    _print("\nExecutando uma vez…")
+    try:
+        did = bool(task.run(shot, ctx))
+    except Exception as exc:
+        _print(f"FALHA: {exc}")
+        return 1
+    _print("\nResultado: " + ("AÇÃO EXECUTADA ✔" if did else "sem ação nesta tela ·"))
+    return 0 if did else 2
+
+
 def cmd_doctor(config: dict, *, deep: bool = True) -> int:
     """Checklist do primeiro uso. `deep=False` pula ADB/instâncias (rápido)."""
     from src.doctor import format_report, run_doctor
@@ -258,6 +337,16 @@ def main() -> int:
     )
     parser.add_argument("--max-seconds", type=float, default=180, help="Timeout do --run")
     parser.add_argument(
+        "--module",
+        metavar="NAME",
+        help="Testar UM módulo (ex.: gather, train, upgrade, heal): pré-requisitos + 1 execução",
+    )
+    parser.add_argument(
+        "--instance",
+        metavar="NAME",
+        help="Instância usada pelo --module (padrão: a primeira online)",
+    )
+    parser.add_argument(
         "--doctor",
         action="store_true",
         help="Checklist do primeiro uso (LDPlayer, ADB, jogo, templates, OCR)",
@@ -284,6 +373,8 @@ def main() -> int:
         return cmd_start(config, args.start, args.start_timeout)
     if args.run:
         return cmd_run(config, args.run, args.max_seconds)
+    if args.module:
+        return cmd_module(config, args.module, args.instance, args.max_seconds)
     if args.probe is not None:
         return cmd_probe(config, args.probe or None)
     if args.screenshot is not None:

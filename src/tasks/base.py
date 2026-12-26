@@ -15,7 +15,16 @@ from src.adb.device import AdbDevice
 from src.vision import auto as vision_auto
 from src.vision.auto import ActionKind, AutoHit
 from src.vision.buildings import auto_locate_buildings
-from src.vision.close_button import find_close_button, looks_like_promo_panel
+from src.vision.alliance_invite import (
+    find_invite_close,
+    looks_like_alliance_invite,
+)
+from src.vision.close_button import (
+    find_close_button,
+    find_close_buttons,
+    looks_like_promo_panel,
+    point_on_panel,
+)
 from src.vision.layout import LAYOUT_1280x720
 from src.vision.locator import NO_LAYOUT_NAMES, Locator, Roi
 from src.vision.matcher import MatchResult, TemplateMatcher
@@ -198,6 +207,25 @@ class TaskContext:
         use_ocr = bool(self.config.get("use_ocr_buttons", True))
         return vision_auto.find_action(screenshot, kind, near=near, use_ocr=use_ocr)
 
+    def _close_point_allowed(self, shot: np.ndarray, x: int, y: int) -> bool:
+        """Ponto de 'fechar' na faixa superior exige um painel (ou fundo claro).
+
+        A barra de eventos do topo tem ícones vermelhos e formas de X: sem esta
+        guarda o bot "fecha" um evento e abre a loja. Um X de verdade fica na
+        borda de um painel claro/colored.
+        """
+        h, w = shot.shape[:2]
+        if y >= h * 0.15:
+            return True
+        if point_on_panel(shot, x, y):
+            return True
+        y0, y1 = max(0, y - 18), min(h, y + 18)
+        x0, x1 = max(0, x - 40), min(w, x + 10)
+        neigh = shot[y0:y1, x0:x1]
+        if neigh.size == 0:
+            return False
+        return float(neigh.mean()) > 130
+
     def click_auto(
         self,
         screenshot: np.ndarray,
@@ -219,8 +247,15 @@ class TaskContext:
                 return self.tap_xy(red[0], red[1], f"{label} [color]")
             # X cinza/branco/dourado (popups de evento/loja) — por forma, sem template.
             if self._looks_like_overlay(screenshot):
-                shape = find_close_button(screenshot)
-                if shape is not None:
+                # Testa os candidatos do melhor para o pior: o 1º pode ser um
+                # ícone da barra de eventos e o X de verdade vir depois.
+                for shape in find_close_buttons(screenshot):
+                    if not self._close_point_allowed(screenshot, shape.x, shape.y):
+                        self.log(
+                            f"{label}: candidato a X em ({shape.x},{shape.y}) "
+                            "ignorado — faixa de eventos sem painel detectado."
+                        )
+                        continue
                     return self.tap_xy(
                         shape.x,
                         shape.y,
@@ -230,6 +265,15 @@ class TaskContext:
         if template_names:
             match = self.find_ui(screenshot, template_names, near=near)
             if match:
+                mx, my = match.center
+                if key == ActionKind.CLOSE.value and not self._close_point_allowed(
+                    screenshot, mx, my
+                ):
+                    self.log(
+                        f"{label}: template de X em ({mx},{my}) ignorado — "
+                        "faixa de eventos sem painel detectado."
+                    )
+                    return False
                 return self.click_match(match, label)
         return False
 
@@ -523,6 +567,7 @@ class TaskContext:
         for x, y in zip(xs.tolist(), ys.tolist()):
             cells.setdefault((x // 10, y // 10), []).append((x, y))
         best = None
+        hud_limit = int(h * 0.15)
         for pts in cells.values():
             if len(pts) < 16:
                 continue
@@ -544,6 +589,9 @@ class TaskContext:
                 continue
             nm = neigh.mean(axis=(0, 1))
             light = float(nm.mean()) > 130
+            # Faixa superior = barra de eventos/notificações (fundo escuro).
+            if cy < hud_limit and not self._close_point_allowed(shot, cx, cy):
+                continue
             score = len(pts) + (40 if light else 0)
             if best is None or score > best[0]:
                 best = (score, cx, cy)
@@ -595,17 +643,29 @@ class TaskContext:
                 return True
         return not self.is_train_panel(self.shot(refresh=True))
 
-    def _looks_like_overlay(self, shot: np.ndarray) -> bool:
+    def _overlay_reason(self, shot: np.ndarray) -> str | None:
+        """Qual detector enxergou overlay (para o log apontar o culpado)."""
         if self.is_train_panel(shot):
-            return False  # treino não conta como popup bloqueante genérico
-        return (
-            self.is_exit_dialog(shot)
-            or self._looks_like_reward_modal(shot)
-            or self._looks_like_blue_panel(shot)
-            or self._looks_like_alliance_chat(shot)
-            or self._looks_like_parchment_panel(shot)
-            or looks_like_promo_panel(shot)
+            return None  # treino não conta como popup bloqueante genérico
+        checks = (
+            ("exit_dialog", self.is_exit_dialog),
+            ("reward_modal", self._looks_like_reward_modal),
+            ("blue_panel", self._looks_like_blue_panel),
+            ("alliance_chat", self._looks_like_alliance_chat),
+            ("parchment", self._looks_like_parchment_panel),
+            ("alliance_invite", looks_like_alliance_invite),
+            ("promo", looks_like_promo_panel),
         )
+        for name, check in checks:
+            try:
+                if check(shot):
+                    return name
+            except Exception:
+                continue
+        return None
+
+    def _looks_like_overlay(self, shot: np.ndarray) -> bool:
+        return self._overlay_reason(shot) is not None
 
     def _looks_like_modal(self, shot: np.ndarray) -> bool:
         return self._looks_like_overlay(shot)
@@ -828,6 +888,10 @@ class TaskContext:
             if self.aborted():
                 break
             shot = self.shot(refresh=True)
+            if i == 0:
+                reason = self._overlay_reason(shot)
+                if reason:
+                    self.log(f"clear_ui: overlay detectado por '{reason}'.")
             if self.is_loading_screen(shot):
                 self.log("Tela de carregamento — aguardando.")
                 self.wait(2.0)
@@ -863,6 +927,20 @@ class TaskContext:
             # NÃO usar confirm/claim por cor aqui: o detector de blob azul
             # clica Ir/Aprimorar do painel de upgrade e inicia obra sem querer.
             # Só templates reais de fechar / claim, ou X vermelho abaixo.
+            # Convite de aliança: tem X próprio (claro, acima à direita)
+            if looks_like_alliance_invite(shot):
+                invite_x = find_invite_close(shot)
+                if invite_x is not None:
+                    self.tap_xy(
+                        invite_x[0],
+                        invite_x[1],
+                        "fechar convite de aliança",
+                        ignore_hud_guard=True,
+                    )
+                    acted = True
+                    self.wait(0.4)
+                    continue
+
             if self.click_named(
                 shot, ["close"], "popup", allow_layout=False
             ):
@@ -949,7 +1027,9 @@ class TaskContext:
 
     def go_city(self) -> bool:
         shot = self.shot(refresh=True)
-        if self.has_blocking_overlay(shot):
+        reason = self._overlay_reason(shot)
+        if reason:
+            self.log(f"go_city: overlay detectado por '{reason}' — fechando antes.")
             self.clear_ui(rounds=2)
         shot = self.shot(refresh=True)
         for _ in range(8):
