@@ -108,6 +108,13 @@ Cada linha do console recebe um nível automático e um ícone:
 - **Exportar** grava todas as linhas em `logs/console_export_<data>.txt`.
 - No disco: `logs/console.log` (tudo) e `logs/errors.log` (só erro/aviso) — mande
   esse arquivo junto com um print quando for reportar um problema.
+- **Diagnóstico de popup falso**: quando o bot acha que há um popup, o console
+  mostra qual detector disparou, ex. `clear_ui: overlay detectado por 'parchment'`.
+  Se isso aparecer com o jogo **no mapa**, envie a linha junto do print — ela diz
+  exatamente qual heurística precisa ser ajustada.
+- **Zona de eventos protegida**: cliques de "fechar" na faixa superior da tela só
+  acontecem se houver um painel detectado ou fundo claro em volta. Assim o bot não
+  abre a loja/evento ao tentar fechar um popup.
 
 ### Fluxo recomendado
 

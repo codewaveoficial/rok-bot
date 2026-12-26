@@ -222,3 +222,23 @@ def looks_like_promo_panel(shot: np.ndarray) -> bool:
         return False
     lower_val = cv2.cvtColor(lower, cv2.COLOR_RGB2HSV)[:, :, 2]
     return float((lower_val > 165).mean()) > 0.03
+
+
+def point_on_panel(shot: np.ndarray, x: int, y: int, *, margin: int = 90) -> bool:
+    """True se o ponto está no topo de um painel de modal detectado.
+
+    Usado para autorizar cliques de "fechar" na faixa superior da tela: um X de
+    popup fica na borda superior de um painel; um ícone vermelho da barra de
+    eventos não tem painel nenhum embaixo.
+    """
+    panel = find_panel_bbox(shot)
+    if panel is None:
+        return False
+    px, py, pw, ph = panel
+    h, w = shot.shape[:2]
+    if pw < w * 0.25 or ph < h * 0.18:
+        return False  # retângulo pequeno demais: não é um modal
+    if not (px - margin <= x <= px + pw + margin):
+        return False
+    # X fica no topo do painel (com folga para painéis com cabeçalho alto)
+    return py - margin <= y <= py + ph * 0.40 + margin

@@ -15,7 +15,11 @@ from src.adb.device import AdbDevice
 from src.vision import auto as vision_auto
 from src.vision.auto import ActionKind, AutoHit
 from src.vision.buildings import auto_locate_buildings
-from src.vision.close_button import find_close_button, looks_like_promo_panel
+from src.vision.close_button import (
+    find_close_button,
+    looks_like_promo_panel,
+    point_on_panel,
+)
 from src.vision.layout import LAYOUT_1280x720
 from src.vision.locator import NO_LAYOUT_NAMES, Locator, Roi
 from src.vision.matcher import MatchResult, TemplateMatcher
@@ -221,12 +225,22 @@ class TaskContext:
             if self._looks_like_overlay(screenshot):
                 shape = find_close_button(screenshot)
                 if shape is not None:
-                    return self.tap_xy(
-                        shape.x,
-                        shape.y,
-                        f"{label} [forma {shape.color} {shape.score:.2f}]",
-                        ignore_hud_guard=True,
-                    )
+                    h = screenshot.shape[0]
+                    # Topo da tela sem painel detectado = ícone de evento, não X.
+                    if shape.y < h * 0.18 and not point_on_panel(
+                        screenshot, shape.x, shape.y
+                    ):
+                        self.log(
+                            f"{label}: candidato a X em ({shape.x},{shape.y}) "
+                            "ignorado — faixa de eventos sem painel detectado."
+                        )
+                    else:
+                        return self.tap_xy(
+                            shape.x,
+                            shape.y,
+                            f"{label} [forma {shape.color} {shape.score:.2f}]",
+                            ignore_hud_guard=True,
+                        )
         if template_names:
             match = self.find_ui(screenshot, template_names, near=near)
             if match:
@@ -523,6 +537,7 @@ class TaskContext:
         for x, y in zip(xs.tolist(), ys.tolist()):
             cells.setdefault((x // 10, y // 10), []).append((x, y))
         best = None
+        hud_limit = int(h * 0.18)
         for pts in cells.values():
             if len(pts) < 16:
                 continue
@@ -544,6 +559,11 @@ class TaskContext:
                 continue
             nm = neigh.mean(axis=(0, 1))
             light = float(nm.mean()) > 130
+            # Faixa superior = barra de eventos/notificações (fundo escuro).
+            # Um X ali só é aceito com painel claro em volta ou painel detectado,
+            # senão o bot "fecha" um ícone de evento e abre a loja.
+            if cy < hud_limit and not (light or point_on_panel(shot, cx, cy)):
+                continue
             score = len(pts) + (40 if light else 0)
             if best is None or score > best[0]:
                 best = (score, cx, cy)
@@ -595,17 +615,28 @@ class TaskContext:
                 return True
         return not self.is_train_panel(self.shot(refresh=True))
 
-    def _looks_like_overlay(self, shot: np.ndarray) -> bool:
+    def _overlay_reason(self, shot: np.ndarray) -> str | None:
+        """Qual detector enxergou overlay (para o log apontar o culpado)."""
         if self.is_train_panel(shot):
-            return False  # treino não conta como popup bloqueante genérico
-        return (
-            self.is_exit_dialog(shot)
-            or self._looks_like_reward_modal(shot)
-            or self._looks_like_blue_panel(shot)
-            or self._looks_like_alliance_chat(shot)
-            or self._looks_like_parchment_panel(shot)
-            or looks_like_promo_panel(shot)
+            return None  # treino não conta como popup bloqueante genérico
+        checks = (
+            ("exit_dialog", self.is_exit_dialog),
+            ("reward_modal", self._looks_like_reward_modal),
+            ("blue_panel", self._looks_like_blue_panel),
+            ("alliance_chat", self._looks_like_alliance_chat),
+            ("parchment", self._looks_like_parchment_panel),
+            ("promo", looks_like_promo_panel),
         )
+        for name, check in checks:
+            try:
+                if check(shot):
+                    return name
+            except Exception:
+                continue
+        return None
+
+    def _looks_like_overlay(self, shot: np.ndarray) -> bool:
+        return self._overlay_reason(shot) is not None
 
     def _looks_like_modal(self, shot: np.ndarray) -> bool:
         return self._looks_like_overlay(shot)
@@ -828,6 +859,10 @@ class TaskContext:
             if self.aborted():
                 break
             shot = self.shot(refresh=True)
+            if i == 0:
+                reason = self._overlay_reason(shot)
+                if reason:
+                    self.log(f"clear_ui: overlay detectado por '{reason}'.")
             if self.is_loading_screen(shot):
                 self.log("Tela de carregamento — aguardando.")
                 self.wait(2.0)
@@ -949,7 +984,9 @@ class TaskContext:
 
     def go_city(self) -> bool:
         shot = self.shot(refresh=True)
-        if self.has_blocking_overlay(shot):
+        reason = self._overlay_reason(shot)
+        if reason:
+            self.log(f"go_city: overlay detectado por '{reason}' — fechando antes.")
             self.clear_ui(rounds=2)
         shot = self.shot(refresh=True)
         for _ in range(8):
