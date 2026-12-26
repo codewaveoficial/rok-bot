@@ -17,10 +17,18 @@ class CaptchaWatchTask(BaseTask):
     use_layout_fallback = False
 
     def can_run(self, screenshot: np.ndarray, ctx: TaskContext) -> bool:
-        return ctx.matcher.find_any(screenshot, self.templates) is not None
+        # Templates primeiro; OCR como rede de segurança (sem templates o bot
+        # antigo seguia clicando em cima do desafio).
+        hit, _detail = ctx.is_verification(screenshot)
+        return bool(hit)
 
     def run(self, screenshot: np.ndarray, ctx: TaskContext) -> bool:
-        ctx.log("Verificacao detectada. Bot pausado nesta instancia - resolva manualmente.")
+        _hit, detail = ctx.is_verification(screenshot)
+        ctx.log(
+            "Verificacao detectada"
+            + (f" ({detail})" if detail else "")
+            + ". Bot pausado nesta instancia - resolva manualmente."
+        )
         raise CaptchaError("captcha")
 
 

@@ -112,7 +112,7 @@ class GameCheckFrame(ctk.CTkFrame):
             results = probe_game_on_instances(probes, adb)
             self.after(0, lambda: self._apply(results))
         except Exception as exc:
-            self.after(0, lambda: self._fail(str(exc)))
+            self.after(0, lambda exc=exc: self._fail(str(exc)))
 
     def _fail(self, message: str) -> None:
         self._busy = False

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,6 +60,43 @@ class InstanceProbe:
     detail: str = ""
 
 
+def detect_ldplayer_dir() -> Path | None:
+    """Tenta achar a instalação do LDPlayer 9 em caminhos comuns.
+
+    Retorna None se não encontrar (Linux/CI, por exemplo).
+    """
+    candidates: list[Path] = []
+    for env in ("LDPLAYER_HOME", "LD_PLAYER_HOME"):
+        raw = os.environ.get(env)
+        if raw:
+            candidates.append(Path(raw))
+
+    drives = ["C:", "D:", "E:"]
+    subs = [
+        "LDPlayer/LDPlayer9",
+        "LDPlayer/LDPlayer9.1",
+        "Program Files/LDPlayer/LDPlayer9",
+        "Program Files (x86)/LDPlayer/LDPlayer9",
+        "leidian/LDPlayer9",
+    ]
+    for drive in drives:
+        for sub in subs:
+            candidates.append(Path(drive + "/") / sub)
+        base = Path(drive + "/LDPlayer")
+        if base.exists():
+            candidates.extend(sorted(base.glob("LDPlayer9*")))
+
+    for candidate in candidates:
+        if (candidate / "ldconsole.exe").exists() or (candidate / "adb.exe").exists():
+            return candidate
+
+    for exe in ("ldconsole.exe", "dnconsole.exe"):
+        found = shutil.which(exe)
+        if found:
+            return Path(found).parent
+    return None
+
+
 def ldplayer_dir(config: dict[str, Any] | None = None) -> Path:
     if config:
         raw = config.get("ldplayer_path") or config.get("bluestacks_path")
@@ -73,6 +112,9 @@ def adb_path_from_config(config: dict[str, Any]) -> str:
     candidate = ldplayer_dir(config) / "adb.exe"
     if candidate.exists():
         return str(candidate)
+    found = shutil.which("adb.exe") or shutil.which("adb")
+    if found:
+        return str(found)
     return str(DEFAULT_ADB)
 
 
@@ -82,6 +124,10 @@ def console_path(config: dict[str, Any] | None = None) -> Path:
         p = base / name
         if p.exists():
             return p
+    for name in ("ldconsole.exe", "dnconsole.exe"):
+        found = shutil.which(name)
+        if found:
+            return Path(found)
     return DEFAULT_CONSOLE
 
 

@@ -9,8 +9,25 @@ from dataclasses import dataclass
 
 import numpy as np
 
-user32 = ctypes.windll.user32
-gdi32 = ctypes.windll.gdi32
+# Win32 é carregado sob demanda: o módulo fica importável em Linux/CI
+# (os testes unitários importam o pacote sem Windows).
+user32 = None
+gdi32 = None
+
+
+def _user32():
+    global user32
+    if user32 is None:
+        user32 = ctypes.windll.user32
+    return user32
+
+
+def _gdi32():
+    global gdi32
+    if gdi32 is None:
+        gdi32 = ctypes.windll.gdi32
+    return gdi32
+
 
 _DPI_READY = False
 _VIEWPORT_CACHE: dict[str, tuple[float, tuple[int, int, int, int]]] = {}
@@ -38,7 +55,7 @@ def ensure_dpi_awareness() -> None:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)
     except Exception:
         try:
-            user32.SetProcessDPIAware()
+            _user32().SetProcessDPIAware()
         except Exception:
             pass
     _DPI_READY = True
@@ -85,15 +102,15 @@ def _send_input(*items: INPUT) -> None:
     if not items:
         return
     arr = (INPUT * len(items))(*items)
-    user32.SendInput(len(items), ctypes.byref(arr), ctypes.sizeof(INPUT))
+    _user32().SendInput(len(items), ctypes.byref(arr), ctypes.sizeof(INPUT))
 
 
 def _screen_to_absolute(sx: int, sy: int) -> tuple[int, int]:
     """Converte pixel da tela virtual para coordenada absoluta SendInput (0..65535)."""
-    vx = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
-    vy = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
-    vw = max(1, user32.GetSystemMetrics(SM_CXVIRTUALSCREEN))
-    vh = max(1, user32.GetSystemMetrics(SM_CYVIRTUALSCREEN))
+    vx = _user32().GetSystemMetrics(SM_XVIRTUALSCREEN)
+    vy = _user32().GetSystemMetrics(SM_YVIRTUALSCREEN)
+    vw = max(1, _user32().GetSystemMetrics(SM_CXVIRTUALSCREEN))
+    vh = max(1, _user32().GetSystemMetrics(SM_CYVIRTUALSCREEN))
     ax = int(round((int(sx) - vx) * 65535 / max(1, vw - 1)))
     ay = int(round((int(sy) - vy) * 65535 / max(1, vh - 1)))
     return max(0, min(65535, ax)), max(0, min(65535, ay))
@@ -140,16 +157,16 @@ def _enum_windows() -> list[tuple[int, str]]:
 
     @ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
     def callback(hwnd, _lparam):
-        if not user32.IsWindowVisible(hwnd):
+        if not _user32().IsWindowVisible(hwnd):
             return True
-        length = user32.GetWindowTextLengthW(hwnd)
+        length = _user32().GetWindowTextLengthW(hwnd)
         if length <= 0:
             return True
         buff = ctypes.create_unicode_buffer(length + 1)
-        user32.GetWindowTextW(hwnd, buff, length + 1)
+        _user32().GetWindowTextW(hwnd, buff, length + 1)
         title = buff.value
         cls = ctypes.create_unicode_buffer(256)
-        user32.GetClassNameW(hwnd, cls, 256)
+        _user32().GetClassNameW(hwnd, cls, 256)
         class_name = cls.value
         is_emu = (
             "BlueStacks" in title
@@ -163,7 +180,7 @@ def _enum_windows() -> list[tuple[int, str]]:
             results.append((int(hwnd), title))
         return True
 
-    user32.EnumWindows(callback, 0)
+    _user32().EnumWindows(callback, 0)
     return results
 
 
@@ -223,13 +240,13 @@ def find_ldplayer_render_rect(hwnd: int) -> tuple[int, int, int, int] | None:
     best: tuple[int, int, int, int] | None = None
     best_area = 0
     for child in _enum_child_windows(hwnd):
-        if not user32.IsWindowVisible(child):
+        if not _user32().IsWindowVisible(child):
             continue
         cls = ctypes.create_unicode_buffer(256)
-        user32.GetClassNameW(child, cls, 256)
-        title_len = user32.GetWindowTextLengthW(child)
+        _user32().GetClassNameW(child, cls, 256)
+        title_len = _user32().GetWindowTextLengthW(child)
         title_buf = ctypes.create_unicode_buffer(title_len + 1)
-        user32.GetWindowTextW(child, title_buf, title_len + 1)
+        _user32().GetWindowTextW(child, title_buf, title_len + 1)
         class_name = cls.value
         title = title_buf.value
         is_surface = (
@@ -240,7 +257,7 @@ def find_ldplayer_render_rect(hwnd: int) -> tuple[int, int, int, int] | None:
         if not is_surface:
             continue
         rect = wintypes.RECT()
-        if not user32.GetWindowRect(child, ctypes.byref(rect)):
+        if not _user32().GetWindowRect(child, ctypes.byref(rect)):
             continue
         w = int(rect.right - rect.left)
         h = int(rect.bottom - rect.top)
@@ -268,13 +285,13 @@ def find_hd_player_rect(hwnd: int) -> tuple[int, int, int, int] | None:
     best: tuple[int, int, int, int] | None = None
     best_area = 0
     for child in _enum_child_windows(hwnd):
-        if not user32.IsWindowVisible(child):
+        if not _user32().IsWindowVisible(child):
             continue
         cls = ctypes.create_unicode_buffer(256)
-        user32.GetClassNameW(child, cls, 256)
-        title_len = user32.GetWindowTextLengthW(child)
+        _user32().GetClassNameW(child, cls, 256)
+        title_len = _user32().GetWindowTextLengthW(child)
         title_buf = ctypes.create_unicode_buffer(title_len + 1)
-        user32.GetWindowTextW(child, title_buf, title_len + 1)
+        _user32().GetWindowTextW(child, title_buf, title_len + 1)
         class_name = cls.value
         title = title_buf.value
         is_surface = (
@@ -285,7 +302,7 @@ def find_hd_player_rect(hwnd: int) -> tuple[int, int, int, int] | None:
         if not is_surface:
             continue
         rect = wintypes.RECT()
-        if not user32.GetWindowRect(child, ctypes.byref(rect)):
+        if not _user32().GetWindowRect(child, ctypes.byref(rect)):
             continue
         w = int(rect.right - rect.left)
         h = int(rect.bottom - rect.top)
@@ -355,12 +372,12 @@ def focus_window(prefer_title: str | None = None) -> tuple[int, str]:
 def get_client_rect_screen(hwnd: int) -> WindowRect:
     ensure_dpi_awareness()
     rect = wintypes.RECT()
-    user32.GetClientRect(hwnd, ctypes.byref(rect))
+    _user32().GetClientRect(hwnd, ctypes.byref(rect))
     point = wintypes.POINT(rect.left, rect.top)
-    user32.ClientToScreen(hwnd, ctypes.byref(point))
+    _user32().ClientToScreen(hwnd, ctypes.byref(point))
     left, top = point.x, point.y
     point2 = wintypes.POINT(rect.right, rect.bottom)
-    user32.ClientToScreen(hwnd, ctypes.byref(point2))
+    _user32().ClientToScreen(hwnd, ctypes.byref(point2))
     return WindowRect(left, top, point2.x, point2.y)
 
 
@@ -372,13 +389,13 @@ def capture_client_rgb(hwnd: int) -> np.ndarray | None:
     if w < 10 or h < 10:
         return None
 
-    hwnd_dc = user32.GetDC(hwnd)
-    mem_dc = gdi32.CreateCompatibleDC(hwnd_dc)
-    bmp = gdi32.CreateCompatibleBitmap(hwnd_dc, w, h)
-    gdi32.SelectObject(mem_dc, bmp)
+    hwnd_dc = _user32().GetDC(hwnd)
+    mem_dc = _gdi32().CreateCompatibleDC(hwnd_dc)
+    bmp = _gdi32().CreateCompatibleBitmap(hwnd_dc, w, h)
+    _gdi32().SelectObject(mem_dc, bmp)
     # BitBlt do client (0,0)
     SRCCOPY = 0x00CC0020
-    gdi32.BitBlt(mem_dc, 0, 0, w, h, hwnd_dc, 0, 0, SRCCOPY)
+    _gdi32().BitBlt(mem_dc, 0, 0, w, h, hwnd_dc, 0, 0, SRCCOPY)
 
     class BITMAPINFOHEADER(ctypes.Structure):
         _fields_ = [
@@ -407,11 +424,11 @@ def capture_client_rgb(hwnd: int) -> np.ndarray | None:
     bmi.bmiHeader.biCompression = 0
 
     buf = (ctypes.c_ubyte * (w * h * 4))()
-    gdi32.GetDIBits(mem_dc, bmp, 0, h, buf, ctypes.byref(bmi), 0)
+    _gdi32().GetDIBits(mem_dc, bmp, 0, h, buf, ctypes.byref(bmi), 0)
 
-    gdi32.DeleteObject(bmp)
-    gdi32.DeleteDC(mem_dc)
-    user32.ReleaseDC(hwnd, hwnd_dc)
+    _gdi32().DeleteObject(bmp)
+    _gdi32().DeleteDC(mem_dc)
+    _user32().ReleaseDC(hwnd, hwnd_dc)
 
     arr = np.frombuffer(buf, dtype=np.uint8).reshape(h, w, 4)
     # BGRA -> RGB
@@ -426,7 +443,7 @@ def _enum_child_windows(hwnd: int) -> list[int]:
         children.append(int(child))
         return True
 
-    user32.EnumChildWindows(hwnd, callback, 0)
+    _user32().EnumChildWindows(hwnd, callback, 0)
     return children
 
 
@@ -529,24 +546,24 @@ def _letterbox_viewport(client: WindowRect, game_w: int, game_h: int) -> tuple[i
 def force_foreground(hwnd: int) -> None:
     """Forca foco no BlueStacks mesmo com a GUI do bot aberta."""
     ensure_dpi_awareness()
-    kernel32 = ctypes.windll.kernel32
-    foreground = user32.GetForegroundWindow()
+    kernel32 = ctypes.windll.kernel32  # Windows-only: função só roda no Windows
+    foreground = _user32().GetForegroundWindow()
     if foreground == hwnd:
         return
     cur = kernel32.GetCurrentThreadId()
-    fg_tid = user32.GetWindowThreadProcessId(foreground, None)
-    tg_tid = user32.GetWindowThreadProcessId(hwnd, None)
+    fg_tid = _user32().GetWindowThreadProcessId(foreground, None)
+    tg_tid = _user32().GetWindowThreadProcessId(hwnd, None)
     if fg_tid:
-        user32.AttachThreadInput(cur, fg_tid, True)
+        _user32().AttachThreadInput(cur, fg_tid, True)
     if tg_tid and tg_tid != fg_tid:
-        user32.AttachThreadInput(cur, tg_tid, True)
-    user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-    user32.BringWindowToTop(hwnd)
-    user32.SetForegroundWindow(hwnd)
+        _user32().AttachThreadInput(cur, tg_tid, True)
+    _user32().ShowWindow(hwnd, 9)  # SW_RESTORE
+    _user32().BringWindowToTop(hwnd)
+    _user32().SetForegroundWindow(hwnd)
     if fg_tid:
-        user32.AttachThreadInput(cur, fg_tid, False)
+        _user32().AttachThreadInput(cur, fg_tid, False)
     if tg_tid and tg_tid != fg_tid:
-        user32.AttachThreadInput(cur, tg_tid, False)
+        _user32().AttachThreadInput(cur, tg_tid, False)
     time.sleep(0.15)
 
 
@@ -580,28 +597,28 @@ def _send_ctrl_down(times: int = 1) -> None:
             flags |= KEYEVENTF_EXTENDEDKEY
         if up:
             flags |= KEYEVENTF_KEYUP
-        scan = user32.MapVirtualKeyW(vk, 0)
+        scan = _user32().MapVirtualKeyW(vk, 0)
         inp = INPUT()
         inp.type = INPUT_KEYBOARD
         inp.ki = KEYBDINPUT(vk, scan, flags, 0, None)
         return inp
 
-    user32.SendInput(1, ctypes.byref(_key(VK_CONTROL)), ctypes.sizeof(INPUT))
+    _user32().SendInput(1, ctypes.byref(_key(VK_CONTROL)), ctypes.sizeof(INPUT))
     time.sleep(0.06)
     try:
         for _ in range(max(1, times)):
-            user32.SendInput(
+            _user32().SendInput(
                 1, ctypes.byref(_key(VK_DOWN, extended=True)), ctypes.sizeof(INPUT)
             )
             time.sleep(0.05)
-            user32.SendInput(
+            _user32().SendInput(
                 1,
                 ctypes.byref(_key(VK_DOWN, up=True, extended=True)),
                 ctypes.sizeof(INPUT),
             )
             time.sleep(0.12)
     finally:
-        user32.SendInput(1, ctypes.byref(_key(VK_CONTROL, up=True)), ctypes.sizeof(INPUT))
+        _user32().SendInput(1, ctypes.byref(_key(VK_CONTROL, up=True)), ctypes.sizeof(INPUT))
 
 
 
@@ -632,9 +649,9 @@ def press_escape(prefer_title: str | None = None, times: int = 1) -> str:
     _, title = focus_window(prefer_title)
     vk = 0x1B
     for _ in range(max(1, times)):
-        user32.keybd_event(vk, 0, 0, 0)
+        _user32().keybd_event(vk, 0, 0, 0)
         time.sleep(0.04)
-        user32.keybd_event(vk, 0, 2, 0)
+        _user32().keybd_event(vk, 0, 2, 0)
         time.sleep(0.25)
     return f"win32 ESC x{times} ({title})"
 
@@ -665,9 +682,9 @@ def press_key(key: str, prefer_title: str | None = None, times: int = 1) -> str:
         if vk is None:
             raise ValueError(f"tecla não suportada: {key}")
     for _ in range(max(1, times)):
-        user32.keybd_event(vk, 0, 0, 0)
+        _user32().keybd_event(vk, 0, 0, 0)
         time.sleep(0.04)
-        user32.keybd_event(vk, 0, 2, 0)
+        _user32().keybd_event(vk, 0, 2, 0)
         time.sleep(0.2)
     return f"win32 key '{ch}' x{max(1, times)} ({title})"
 
@@ -712,8 +729,8 @@ def _inject_pinch_zoom_out(hwnd: int, left: int, top: int, vw: int, vh: int, ste
                 ("pressure", wintypes.UINT),
             ]
 
-        InitializeTouchInjection = user32.InitializeTouchInjection
-        InjectTouchInput = user32.InjectTouchInput
+        InitializeTouchInjection = _user32().InitializeTouchInjection
+        InjectTouchInput = _user32().InjectTouchInput
         InitializeTouchInjection.argtypes = [wintypes.UINT, wintypes.DWORD]
         InjectTouchInput.argtypes = [wintypes.UINT, ctypes.POINTER(POINTER_TOUCH_INFO)]
 
@@ -790,7 +807,7 @@ def pinch_zoom_out_window(
     cx = left + int(vw * 0.50)
     cy = top + int(vh * 0.52)  # centro da cidade — longe de gemas/HUD
     force_foreground(hwnd)
-    user32.SetCursorPos(cx, cy)
+    _user32().SetCursorPos(cx, cy)
     time.sleep(0.25)
 
     INPUT_MOUSE = 0
@@ -836,7 +853,7 @@ def pinch_zoom_out_window(
 
     def _send(*items: INPUT) -> None:
         arr = (INPUT * len(items))(*items)
-        user32.SendInput(len(items), ctypes.byref(arr), ctypes.sizeof(INPUT))
+        _user32().SendInput(len(items), ctypes.byref(arr), ctypes.sizeof(INPUT))
 
     def _key(vk: int, up: bool = False) -> INPUT:
         inp = INPUT()
@@ -882,7 +899,7 @@ def resize_window_to_game_size(
     _VIEWPORT_CACHE.pop(str(hwnd), None)
 
     win = wintypes.RECT()
-    if not user32.GetWindowRect(hwnd, ctypes.byref(win)):
+    if not _user32().GetWindowRect(hwnd, ctypes.byref(win)):
         raise RuntimeError("GetWindowRect falhou")
 
     hd = find_hd_player_rect(hwnd)
@@ -916,7 +933,7 @@ def resize_window_to_game_size(
     SWP_NOZORDER = 0x0004
     SWP_NOMOVE = 0x0002
     # Mantém posição; só muda tamanho
-    ok = user32.SetWindowPos(
+    ok = _user32().SetWindowPos(
         hwnd,
         0,
         0,
@@ -934,10 +951,10 @@ def resize_window_to_game_size(
         # Se ainda não bateu, tenta correção fina
         if abs(vw2 - game_w) > tol or abs(vh2 - game_h) > tol:
             win2 = wintypes.RECT()
-            user32.GetWindowRect(hwnd, ctypes.byref(win2))
+            _user32().GetWindowRect(hwnd, ctypes.byref(win2))
             dw = game_w - vw2
             dh = game_h - vh2
-            user32.SetWindowPos(
+            _user32().SetWindowPos(
                 hwnd,
                 0,
                 0,

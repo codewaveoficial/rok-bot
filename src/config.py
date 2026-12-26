@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import json
-import shutil
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from src.paths import CONFIG_EXAMPLE, CONFIG_PATH, ensure_runtime_dirs
+from src.paths import CONFIG_PATH, ensure_runtime_dirs
 
 DEFAULTS: dict[str, Any] = {
     "ui_language": "pt",
@@ -97,16 +96,93 @@ def city_zoom_params(config: dict[str, Any]) -> tuple[bool, int, int]:
     return enabled, steps, delta
 
 
+CONFIG_VERSION = 2
+
+
+def migrate_config(config: dict[str, Any]) -> dict[str, Any]:
+    """Migra configs antigas (BlueStacks) para o LDPlayer sem perder dados do usuário."""
+    try:
+        version = int(config.get("config_version", 0) or 0)
+    except (TypeError, ValueError):
+        version = 0
+
+    if version < 2:
+        # Projeto migrou de BlueStacks para LDPlayer: garanta os caminhos novos.
+        config.setdefault("emulator", "ldplayer")
+        ld_dir = str(config.get("ldplayer_path") or "")
+        if not Path(ld_dir).exists():
+            from src.adb.ldplayer import detect_ldplayer_dir
+
+            detected = detect_ldplayer_dir()
+            if detected is not None:
+                config["ldplayer_path"] = str(detected)
+                config["ldplayer_vms_config"] = str(detected / "vms" / "config")
+                ld_dir = str(detected)
+        adb = str(config.get("adb_path") or "")
+        if not Path(adb).exists() and ld_dir:
+            candidate = Path(ld_dir) / "adb.exe"
+            if candidate.exists():
+                config["adb_path"] = str(candidate)
+        config["config_version"] = CONFIG_VERSION
+
+    # Sanitização de valores que quebram o bot em runtime
+    try:
+        thr = float(config.get("match_threshold", 0.82))
+    except (TypeError, ValueError):
+        thr = 0.82
+    config["match_threshold"] = max(0.5, min(0.99, thr))
+    for key in ("min_delay_ms", "max_delay_ms"):
+        try:
+            config[key] = max(0, int(config.get(key, 400)))
+        except (TypeError, ValueError):
+            config[key] = 400
+    try:
+        config["loop_sleep_s"] = max(0.0, float(config.get("loop_sleep_s", 2.5)))
+    except (TypeError, ValueError):
+        config["loop_sleep_s"] = 2.5
+    try:
+        config["idle_sleep_s"] = max(1.0, float(config.get("idle_sleep_s", 45)))
+    except (TypeError, ValueError):
+        config["idle_sleep_s"] = 45.0
+    return config
+
+
+def validate_config(config: dict[str, Any]) -> list[str]:
+    """Retorna avisos legíveis sobre config que impedem o primeiro uso."""
+    warnings: list[str] = []
+    adb = str(config.get("adb_path") or "")
+    if not Path(adb).exists():
+        warnings.append(f"adb_path não existe: {adb}")
+    ld = str(config.get("ldplayer_path") or "")
+    if not Path(ld).exists():
+        warnings.append(f"ldplayer_path não existe: {ld}")
+    tasks = config.get("tasks") or {}
+    if not any(bool(v) for k, v in tasks.items() if k != "popups"):
+        warnings.append("Nenhum módulo ativo em tasks (só popups).")
+    instances = config.get("instances") or {}
+    if not any(bool((b or {}).get("enabled", True)) for b in instances.values()):
+        warnings.append("Nenhuma instância habilitada em instances.")
+    for name in instances:
+        if not str(name).startswith("leidian"):
+            warnings.append(
+                f"instância '{name}' não parece LDPlayer (esperado leidian0, leidian1...). "
+                "Remova se for configuração legada do BlueStacks."
+            )
+    return warnings
+
+
 def load_config(path: Path | None = None) -> dict[str, Any]:
     ensure_runtime_dirs()
     target = path or CONFIG_PATH
     if not target.exists():
-        if CONFIG_EXAMPLE.exists():
-            shutil.copy(CONFIG_EXAMPLE, target)
-        else:
-            target.write_text(json.dumps(DEFAULTS, indent=2), encoding="utf-8")
+        # Primeiro uso: sempre DEFAULTS (LDPlayer). Nunca copiar o exemplo
+        # legado do BlueStacks — ele aponta para HD-Adb.exe e instâncias Pie64.
+        target.write_text(
+            json.dumps(DEFAULTS, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
     raw = json.loads(target.read_text(encoding="utf-8"))
     merged = _deep_merge(DEFAULTS, raw)
+    migrate_config(merged)
     # Evita zoom absurdo se a GUI gravou valor antigo na memoria
     try:
         steps = int(merged.get("city_zoom_out_steps", 1))
@@ -122,6 +198,7 @@ def load_config(path: Path | None = None) -> dict[str, Any]:
 
 def save_config(config: dict[str, Any], path: Path | None = None) -> None:
     target = path or CONFIG_PATH
+    config["config_version"] = CONFIG_VERSION
     try:
         steps = int(config.get("city_zoom_out_steps", 1))
     except (TypeError, ValueError):

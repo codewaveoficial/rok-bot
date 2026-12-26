@@ -23,7 +23,6 @@ class UpgradeTask(BaseTask):
     name = "upgrade"
     title = "Upar Prefeitura (cadeia Ir)"
     templates = []
-    use_city_zoom = True
     use_layout_fallback = False
     max_ir_depth = 10
 
@@ -34,7 +33,10 @@ class UpgradeTask(BaseTask):
 
     def run(self, screenshot: np.ndarray, ctx: TaskContext) -> bool:
         ctx.last_screenshot = screenshot
-        if not ctx.prepare_city_view(zoom=False):
+        # Import local: evita ciclo engine.worker -> tasks -> engine
+        from src.engine.modules import module_use_zoom
+
+        if not ctx.prepare_city_view(zoom=module_use_zoom(ctx.config, self.name)):
             return False
 
         points = ctx.instance_cfg.get("building_points") or {}

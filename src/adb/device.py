@@ -44,6 +44,9 @@ class AdbDevice:
             raise AdbError(f"ADB não encontrado: {self.adb_path}") from exc
         except subprocess.TimeoutExpired as exc:
             raise AdbError(f"Timeout no ADB: {' '.join(args)}") from exc
+        except OSError as exc:
+            # Ex.: adb.exe corrompido, sem permissão ou arquivo que não é executável
+            raise AdbError(f"Não foi possível executar o ADB: {exc}") from exc
 
         if completed.returncode != 0:
             err = completed.stderr.decode("utf-8", errors="ignore").strip()

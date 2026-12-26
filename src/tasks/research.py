@@ -10,7 +10,6 @@ class ResearchTask(BaseTask):
     title = "Pesquisa (Academia)"
     templates = ["research"]
     use_layout_fallback = True
-    use_city_zoom = True
 
     def can_run(self, screenshot: np.ndarray, ctx: TaskContext) -> bool:
         if ctx._looks_like_modal(screenshot) or ctx.is_loading_screen(screenshot):
@@ -20,7 +19,10 @@ class ResearchTask(BaseTask):
 
     def run(self, screenshot: np.ndarray, ctx: TaskContext) -> bool:
         ctx.last_screenshot = screenshot
-        if not ctx.prepare_city_view(zoom=False):
+        # Import local: evita ciclo engine.worker -> tasks -> engine
+        from src.engine.modules import module_use_zoom
+
+        if not ctx.prepare_city_view(zoom=module_use_zoom(ctx.config, self.name)):
             return False
         if not ctx.click_building("academy", "academia"):
             ctx.log("Academia não calibrada / não encontrada.")

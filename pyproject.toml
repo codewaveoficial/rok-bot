@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rok-bot"
+version = "0.2.0"
+description = "Bot Windows para Rise of Kingdoms no LDPlayer 9 via ADB + visão computacional"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "opencv-python>=4.10",
+    "numpy>=2.0",
+    "pillow>=10.0",
+    "customtkinter>=5.2",
+]
+
+[project.optional-dependencies]
+ocr = ["pytesseract>=0.3.10"]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "opencv-python-headless>=4.10,<5",
+    "numpy>=2.0,<3",
+    "pillow>=10.0",
+]
+
+[tool.setuptools]
+packages = { find = { include = ["src*"] } }
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-q"
+
+# Lint mínimo e objetivo: erros de sintaxe e nomes indefinidos.
+# O código legado tem linhas longas e imports não usados; não bloqueia o CI.
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+exclude = ["scripts", ".venv"]
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82"]
