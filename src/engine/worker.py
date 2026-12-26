@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from typing import Any, Callable
 
 from src.adb.bluestacks import BlueStacksInstance, instance_serial
@@ -22,6 +23,7 @@ from src.vision.captcha import VerificationDetector
 from src.vision.inventory import CRITICAL_TEMPLATES, template_status
 from src.tasks.switch_character import SwitchCharacterTask
 from src.vision.matcher import TemplateMatcher
+from src.vision.screen_state import is_black_frame
 
 LogFn = Callable[[str, str], None]
 
@@ -213,18 +215,56 @@ class InstanceWorker(threading.Thread):
                 self.log(msg)
         except Exception as exc:
             self.log(f"Aviso ao alinhar display: {exc}")
-        try:
-            device.connect()
-        except AdbError as exc:
-            self.log(f"Falha ao conectar ADB: {exc}")
-            return
-        if not device.ensure_online():
-            self.log("ADB conectou mas device nao ficou online.")
+        # O emulador pode levar dezenas de segundos para subir. Espera o ADB
+        # e o boot do Android em vez de falhar na primeira tentativa.
+        boot_timeout = float(self.config.get("adb_boot_timeout_s", 90))
+        deadline = time.time() + max(5.0, boot_timeout)
+        online_at: float | None = None
+        ready = False
+        while time.time() < deadline and not self.stop_event.is_set():
+            try:
+                device.connect()
+            except AdbError as exc:
+                self.log(f"Aguardando ADB: {exc}")
+            if device.ensure_online():
+                if online_at is None:
+                    online_at = time.time()
+                    self.log("ADB online. Aguardando boot do Android...")
+                if device.boot_completed():
+                    ready = True
+                    break
+                if time.time() - online_at > 30:
+                    self.log("ADB online, mas boot_completed não confirmado — seguindo mesmo assim.")
+                    ready = True
+                    break
+            self.stop_event.wait(3)
+        if not ready:
+            self.log(
+                "Instância não ficou online a tempo. Verifique se o ADB debug do "
+                "LDPlayer está ativado (conexão local) e se a porta está correta."
+            )
             return
 
         # Confirma screenshot = resolução alvo
         try:
             shot = device.screenshot()
+            if is_black_frame(shot):
+                self.log(
+                    "Tela preta — possível bloqueio de tela do LDPlayer. "
+                    "Tentando acordar/desbloquear..."
+                )
+                for _ in range(3):
+                    self.log(device.wake_up())
+                    self.stop_event.wait(2.0)
+                    shot = device.screenshot()
+                    if not is_black_frame(shot):
+                        self.log("Tela voltou.")
+                        break
+                if is_black_frame(shot):
+                    self.log(
+                        "Ainda preta após acordar. Verifique o LDPlayer: pode estar "
+                        "com tela bloqueada ou minimizada."
+                    )
             sh, sw = shot.shape[:2]
             self.log(f"Screenshot ADB: {sw}x{sh}")
             if sw != int(self.config.get("recommended_width", 1280)) or sh != int(

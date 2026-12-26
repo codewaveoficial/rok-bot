@@ -709,6 +709,16 @@ class BotApp(ctk.CTk):
             fg_color=T.SURFACE_3,
             hover_color=T.BORDER,
             corner_radius=10,
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            row2,
+            text="Acordar tela",
+            width=130,
+            height=40,
+            command=self.wake_screen,
+            fg_color=T.SURFACE_3,
+            hover_color=T.BORDER,
+            corner_radius=10,
         ).pack(side="left")
 
         tips = ctk.CTkFrame(
@@ -1295,6 +1305,27 @@ class BotApp(ctk.CTk):
             text_color=T.GREEN if critical.ok and present == len(needed) else T.AMBER,
         )
 
+    def wake_screen(self) -> None:
+        """Acorda/desbloqueia a tela do emulador manualmente (caso o auto falhe)."""
+        inst = self.selected_instance()
+        if not inst:
+            self.append_log("app", "Selecione uma farm antes de acordar a tela.")
+            return
+
+        def work() -> None:
+            try:
+                device = self._device_for(inst)
+                device.connect()
+                result = device.wake_up()
+                self.after(0, lambda: self.append_log(inst.name, f"Acordar tela: {result}"))
+            except Exception as exc:
+                self.after(
+                    0,
+                    lambda exc=exc: self.append_log(inst.name, f"Acordar tela falhou: {exc}"),
+                )
+
+        threading.Thread(target=work, daemon=True).start()
+
     def run_probe(self) -> None:
         """Teste seco: captura a tela e loga o que a visão enxerga (sem clicar)."""
         inst = self.selected_instance()
@@ -1313,6 +1344,18 @@ class BotApp(ctk.CTk):
                 if not device.is_online():
                     raise AdbError("instância offline")
                 shot = device.screenshot()
+                from src.vision.screen_state import is_black_frame
+
+                if is_black_frame(shot):
+                    import time as _time
+
+                    self.append_log(
+                        inst.name,
+                        "Tela preta — possível bloqueio de tela. Tentando acordar...",
+                    )
+                    self.append_log(inst.name, device.wake_up())
+                    _time.sleep(2.0)
+                    shot = device.screenshot()
                 matcher = TemplateMatcher(
                     str(self.config_data.get("game_language", "pt")),
                     float(self.config_data.get("match_threshold", 0.82)),
@@ -1648,8 +1691,26 @@ class BotApp(ctk.CTk):
             info = device.connect()
             online = device.is_online()
             self.append_log(inst.name, f"connect={info!r} online={online}")
+            if not online:
+                self.append_log(
+                    inst.name,
+                    "Instância offline — ative o ADB debug (conexão local) no LDPlayer "
+                    "e clique Atualizar status.",
+                )
             if online:
                 shot = device.screenshot()
+                from src.vision.screen_state import is_black_frame
+
+                if is_black_frame(shot):
+                    self.append_log(
+                        inst.name,
+                        "Tela preta — possível bloqueio de tela. Tentando acordar...",
+                    )
+                    self.append_log(inst.name, device.wake_up())
+                    import time as _time
+
+                    _time.sleep(2.0)
+                    shot = device.screenshot()
                 h, w = shot.shape[:2]
                 self.append_log(inst.name, f"Screenshot OK: {w}x{h}")
         except AdbError as exc:
@@ -1708,6 +1769,24 @@ class BotApp(ctk.CTk):
 
         threading.Thread(target=work, daemon=True).start()
 
+    def _wake_if_black(self, inst: BlueStacksInstance, device: AdbDevice) -> None:
+        """Se o screencap vier preto (tela bloqueada), tenta acordar/desbloquear."""
+        from src.vision.screen_state import is_black_frame
+
+        try:
+            shot = device.screenshot()
+            if not is_black_frame(shot):
+                return
+            self.append_log(
+                inst.name, "Tela preta — possível bloqueio. Tentando acordar/desbloquear..."
+            )
+            self.append_log(inst.name, device.wake_up())
+            import time as _time
+
+            _time.sleep(2.0)
+        except Exception as exc:
+            self.append_log(inst.name, f"Aviso ao acordar tela: {exc}")
+
     def _capture_city_zoomed(self, inst: BlueStacksInstance, *, zoom: bool = True):
         """Entra na cidade e captura tela. Com zoom=True aplica o zoom do bot (construções)."""
         from src.adb.win_input import focus_window
@@ -1723,6 +1802,7 @@ class BotApp(ctk.CTk):
 
         device = self._device_for(inst)
         device.connect()
+        self._wake_if_black(inst, device)
         instance_cfg = (self.config_data.get("instances") or {}).get(inst.name) or {}
         matcher = TemplateMatcher(
             self.config_data.get("game_language", "pt"),
@@ -1886,6 +1966,7 @@ class BotApp(ctk.CTk):
             try:
                 device = self._device_for(inst)
                 device.connect()
+                self._wake_if_black(inst, device)
                 array = device.screenshot()
             except Exception as exc:
                 def _fail(exc: Exception = exc) -> None:

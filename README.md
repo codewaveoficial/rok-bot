@@ -82,7 +82,7 @@ No passo **Bot**:
   - **Treino** — marcar os 4 campos, lugar vazio, tier por prédio, calibrar ícones T1–T5
   - **Construções** — marcar Prefeitura, Academia, Hospital, Taverna, Campo de escoteiros etc.
   - **Coletas** — filas de coleta (recurso + nível)
-  - **Configuração** — Testar ADB, Ajustar 1280×720, Capturar template, Diagnóstico, Teste seco
+  - **Configuração** — Testar ADB, Ajustar 1280×720, Capturar template, Diagnóstico, Teste seco, Acordar tela
 - **Console ao vivo**: cada tap, status e erro
 
 ### Fluxo recomendado
@@ -230,7 +230,10 @@ O CI roda os mesmos testes em Linux a cada push.
 | Sintoma | Causa provável | Ação |
 |---------|----------------|------|
 | `adb.exe não encontrado` | LDPlayer em outra pasta | O bot tenta detectar sozinho; se falhar, ajuste `ldplayer_path`/`adb_path` |
-| `instância offline` | ADB desligado no emulador | Nas configurações do LDPlayer, ative **ADB debug** (conexão local) |
+| `instância offline` | ADB desligado no emulador | Nas configurações do LDPlayer, ative **ADB debug** (conexão local); o bot agora espera até 2 min pelo boot |
+| Tela preta ao abrir o LDPlayer | Bloqueio de tela do Android/emulador | O bot detecta o frame preto e envia WAKEUP/MENU/swipe + `dismiss-keyguard`; se persistir, use **Acordar tela** na GUI ou desbloqueie manualmente |
+| Instância some da lista | `ldconsole` ainda inicializando | Clique **Atualizar status**; o bot também tenta `list2` e `list` e lê `vms/config` |
+| Porta ADB diferente | Instância customizada | Use `adb_serial_overrides` no `config.json` |
 | `Nenhuma instância LDPlayer` | Emulador fechado ou sem instância | Abra o LDPlayer 9 e crie uma instância |
 | Templates não batem | Resolução diferente de 1280×720 | **Ajustar 1280×720** na GUI |
 | `RoK não instalado` | Pacote ausente na instância | Instale pela Play Store do emulador |

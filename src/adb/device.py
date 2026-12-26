@@ -177,6 +177,56 @@ class AdbDevice:
             # NÃO usar ESC no BlueStacks/RoK — abre "Sair do jogo?"
             return
 
+    def boot_completed(self) -> bool:
+        """True quando o Android terminou de subir (sys.boot_completed=1)."""
+        try:
+            out = str(
+                self._run(["-s", self.serial, "shell", "getprop", "sys.boot_completed"])
+            )
+        except AdbError:
+            return False
+        return out.strip() == "1"
+
+    def wake_up(self) -> str:
+        """Acorda a tela e tenta dispensar o bloqueio do Android.
+
+        O LDPlayer pode subir com a tela bloqueada (frame preto no screencap).
+        Sequência: WAKEUP -> MENU -> swipe up -> dismiss-keyguard.
+        Não usa ESC (no RoK abre o diálogo de sair).
+        """
+        steps: list[str] = []
+        for keycode, label in ((224, "WAKEUP"), (82, "MENU")):
+            try:
+                self._run(["-s", self.serial, "shell", "input", "keyevent", str(keycode)])
+                steps.append(label)
+            except AdbError as exc:
+                steps.append(f"{label}: {exc}")
+        try:
+            self._run(
+                [
+                    "-s",
+                    self.serial,
+                    "shell",
+                    "input",
+                    "swipe",
+                    "640",
+                    "600",
+                    "640",
+                    "200",
+                    "300",
+                ]
+            )
+            steps.append("swipe up")
+        except AdbError as exc:
+            steps.append(f"swipe: {exc}")
+        try:
+            out = str(self._run(["-s", self.serial, "shell", "wm", "dismiss-keyguard"]))
+            out = out.strip()
+            steps.append("dismiss-keyguard" + (f" ({out[:60]})" if out else ""))
+        except AdbError as exc:
+            steps.append(f"dismiss-keyguard: {exc}")
+        return "; ".join(steps)
+
     def back(self) -> None:
         # Preferir clique em X via clear_ui do contexto; aqui só tenta ADB back.
         self.keyevent(4)

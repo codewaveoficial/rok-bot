@@ -194,6 +194,16 @@ def cmd_probe(config: dict, name: str | None) -> int:
         _print(f"{inst.name}: {exc}")
         return 1
 
+    from src.vision.screen_state import is_black_frame
+
+    if is_black_frame(shot):
+        _print("Tela preta — possível bloqueio de tela do LDPlayer. Tentando acordar...")
+        _print("  " + device.wake_up())
+        time.sleep(2.0)
+        shot = device.screenshot()
+        if is_black_frame(shot):
+            _print("Ainda preta — verifique o bloqueio de tela do LDPlayer.")
+
     matcher = TemplateMatcher(
         str(config.get("game_language", "pt")), float(config.get("match_threshold", 0.82))
     )
