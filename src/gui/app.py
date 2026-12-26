@@ -13,7 +13,10 @@ from src.config import city_zoom_params, load_config, save_config
 from src.engine.characters import active_character, ensure_characters
 from src.engine.worker import InstanceWorker
 from src.gui.game_check import GameCheckFrame
+from src.gui.log_panel import LogPanel
 from src.gui.manager import InstanceManagerFrame
+from src.gui.readiness import Check, checks_to_log, evaluate_readiness
+from src.gui.readiness_panel import ReadinessPanel
 from src.gui import components as C
 from src.gui import theme as T
 from src.paths import ensure_runtime_dirs
@@ -188,6 +191,8 @@ class BotApp(ctk.CTk):
         self.step_subtitle.pack(side="left", padx=(12, 0), pady=(9, 0))
         self.status_pill = C.pill(topbar, "parado", T.BG, fg=T.DIM)
         self.status_pill.pack(side="right", padx=(10, 0))
+        self.alert_pill = C.pill(topbar, "", T.RED, fg="#2a1215")
+        self.alert_pill.configure(text="")
         self.step_progress = ctk.CTkProgressBar(
             topbar,
             width=130,
@@ -228,53 +233,10 @@ class BotApp(ctk.CTk):
         self.next_btn.pack(side="right")
 
         # ------------------------------------------------------------- console
-        log_frame = C.card(body)
-        log_frame.grid(row=0, column=1, sticky="nsew")
-        log_head = ctk.CTkFrame(log_frame, fg_color="transparent")
-        log_head.pack(fill="x", padx=14, pady=(14, 6))
-        ctk.CTkLabel(
-            log_head,
-            text="Console ao vivo",
-            font=ctk.CTkFont(family=T.FONT_UI, size=14, weight="bold"),
-            text_color=T.GOLD,
-        ).pack(side="left")
-        ctk.CTkButton(
-            log_head,
-            text="Limpar",
-            width=64,
-            height=26,
-            fg_color=T.SURFACE_3,
-            hover_color=T.SURFACE_HOVER,
-            text_color=T.MUTED,
-            command=self._clear_log,
-            corner_radius=8,
-        ).pack(side="right")
-        self.log_count_label = ctk.CTkLabel(
-            log_head, text="0 linhas", text_color=T.DIM, font=ctk.CTkFont(size=11)
-        )
-        self.log_count_label.pack(side="right", padx=(0, 10))
-
-        self.log_box = ctk.CTkTextbox(
-            log_frame,
-            font=ctk.CTkFont(family=T.FONT_MONO, size=12),
-            fg_color="#070a0f",
-            text_color=T.TEXT,
-            border_width=0,
-            corner_radius=12,
-            wrap="word",
-        )
-        self.log_box.pack(fill="both", expand=True, padx=12, pady=(0, 12))
-        self._log_line_count = 0
-        try:
-            tb = self.log_box._textbox  # noqa: SLF001
-            tb.tag_configure("ok", foreground=T.GREEN)
-            tb.tag_configure("warn", foreground=T.AMBER)
-            tb.tag_configure("err", foreground=T.RED)
-            tb.tag_configure("info", foreground=T.BLUE)
-            tb.tag_configure("dim", foreground=T.MUTED)
-            tb.tag_configure("gold", foreground=T.GOLD)
-        except Exception:
-            pass
+        self.log_panel = LogPanel(body, on_stats=self._on_log_stats)
+        self.log_panel.grid(row=0, column=1, sticky="nsew")
+        self.log_box = self.log_panel.textbox
+        self.log_count_label = self.log_panel.count_label
 
         self.step_instances = ctk.CTkFrame(self.content, fg_color="transparent")
         self.step_game = ctk.CTkFrame(self.content, fg_color="transparent")
@@ -361,9 +323,10 @@ class BotApp(ctk.CTk):
 
     def _on_manager_changed(self) -> None:
         self.refresh_instances()
+        self._refresh_readiness()
 
     def _build_bot_tab(self, parent) -> None:
-        """Etapa Bot: abas Treino + Configuração (outros módulos voltam depois)."""
+        """Etapa Bot: controle, módulos, prontidão e abas de configuração."""
         shared = C.card(parent, fg_color=T.SURFACE_2)
         shared.pack(fill="x", padx=10, pady=(10, 6))
 
@@ -390,7 +353,7 @@ class BotApp(ctk.CTk):
         ).pack(fill="x", padx=16, pady=(0, 8))
 
         modules = ctk.CTkFrame(shared, fg_color="transparent")
-        modules.pack(fill="x", padx=16, pady=(0, 14))
+        modules.pack(fill="x", padx=16, pady=(0, 10))
         ctk.CTkLabel(
             modules,
             text="Módulos:",
@@ -409,7 +372,7 @@ class BotApp(ctk.CTk):
             "incompleto": T.RED,
         }
         row: ctk.CTkFrame | None = None
-        per_row = 3
+        per_row = 4
         for idx, mod in enumerate(MODULES):
             if idx % per_row == 0:
                 row = ctk.CTkFrame(modules, fg_color="transparent")
@@ -452,7 +415,7 @@ class BotApp(ctk.CTk):
                 text=mod.description,
                 text_color=T.MUTED,
                 font=ctk.CTkFont(family=T.FONT_UI, size=11),
-                wraplength=210,
+                wraplength=180,
                 justify="left",
                 anchor="w",
             ).pack(anchor="w", padx=8, pady=(2, 8))
@@ -460,6 +423,9 @@ class BotApp(ctk.CTk):
                 # Pop-ups é obrigatório: o worker sempre roda essa task.
                 var.set(True)
                 box.configure(state="disabled")
+
+        self.readiness_panel = ReadinessPanel(shared, on_recheck=self._recheck_readiness)
+        self.readiness_panel.pack(fill="x", padx=16, pady=(0, 14))
 
         body = ctk.CTkFrame(parent, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
@@ -506,6 +472,7 @@ class BotApp(ctk.CTk):
         self._build_buildings_module(tab_buildings)
         self._build_gather_module(tab_gather)
         self._build_config_module(tab_config)
+        self._refresh_readiness()
 
     def _build_train_module(self, parent) -> None:
         from src.engine.modules import module_use_zoom
@@ -514,24 +481,14 @@ class BotApp(ctk.CTk):
         wrap = ctk.CTkScrollableFrame(parent, fg_color="transparent")
         wrap.pack(fill="both", expand=True, padx=8, pady=8)
 
-        ctk.CTkLabel(
+        C.module_header(
             wrap,
-            text="Treino de tropas",
-            font=ctk.CTkFont(family=T.FONT_UI, size=16, weight="bold"),
-            text_color=T.GOLD,
-        ).pack(anchor="w", padx=6, pady=(6, 0))
-        ctk.CTkLabel(
-            wrap,
-            text=(
-                f"Zoom: {'ligado' if zoom_on else 'desligado'} · "
-                "Marque os 4 campos na mesma vista da cidade (sem zoom). "
-                "Marque também um lugar VAZIO (grama) para desmarcar sem acertar a taberna."
-            ),
-            text_color=T.MUTED,
-            wraplength=560,
-            justify="left",
-            anchor="w",
-        ).pack(anchor="w", padx=6, pady=(4, 14))
+            "Treino de tropas",
+            "Marque os 4 campos na mesma vista da cidade (sem zoom) e um lugar VAZIO "
+            "(grama) para desmarcar sem acertar a taberna.",
+            badge="zoom ligado" if zoom_on else "zoom desligado",
+            badge_color=T.GREEN if zoom_on else T.MUTED,
+        )
 
         actions = ctk.CTkFrame(wrap, fg_color="transparent")
         actions.pack(fill="x", padx=6, pady=(0, 8))
@@ -691,23 +648,14 @@ class BotApp(ctk.CTk):
         wrap = ctk.CTkScrollableFrame(parent, fg_color="transparent")
         wrap.pack(fill="both", expand=True, padx=8, pady=8)
 
-        ctk.CTkLabel(
+        C.module_header(
             wrap,
-            text="Configuração",
-            font=ctk.CTkFont(family=T.FONT_UI, size=16, weight="bold"),
-            text_color=T.GOLD,
-        ).pack(anchor="w", padx=6, pady=(6, 0))
-        ctk.CTkLabel(
-            wrap,
-            text=(
-                "Ferramentas da farm selecionada: ADB, resolução da janela e captura "
-                "de templates em src/assets/pt/."
-            ),
-            text_color=T.MUTED,
-            wraplength=560,
-            justify="left",
-            anchor="w",
-        ).pack(anchor="w", padx=6, pady=(4, 14))
+            "Configuração da farm",
+            "Ferramentas da farm selecionada: ADB, resolução da janela e captura "
+            "de templates em src/assets/pt/.",
+            badge="ferramentas",
+            badge_color=T.BLUE,
+        )
 
         row1 = ctk.CTkFrame(wrap, fg_color="transparent")
         row1.pack(fill="x", padx=6, pady=(0, 8))
@@ -788,12 +736,14 @@ class BotApp(ctk.CTk):
         wrap = ctk.CTkScrollableFrame(parent, fg_color="transparent")
         wrap.pack(fill="both", expand=True, padx=8, pady=8)
 
-        C.section_title(
+        C.module_header(
             wrap,
             "Coletas no mapa",
             "Até 5 filas. Fluxo: cidade → mapa → lupa → recurso → nível → BUSCAR → marcha. "
             "Se não houver campo no nível pedido, o bot tenta os níveis abaixo.",
-        ).pack(anchor="w", padx=6, pady=(6, 12))
+            badge="5 filas",
+            badge_color=T.BLUE,
+        )
 
         res_labels = [GATHER_RESOURCE_LABELS[r] for r in GATHER_RESOURCES]
         self._gather_res_by_label = {GATHER_RESOURCE_LABELS[r]: r for r in GATHER_RESOURCES}
@@ -915,6 +865,7 @@ class BotApp(ctk.CTk):
             return
         self._persist_gather_queues()
         self._update_gather_status_label()
+        self._refresh_readiness()
 
     def _persist_gather_queues(self) -> None:
         if getattr(self, "_suppress_gather_persist", False):
@@ -1020,7 +971,9 @@ class BotApp(ctk.CTk):
         ctk.CTkLabel(
             head,
             text="Marcar construções da cidade",
-            font=ctk.CTkFont(size=14, weight="bold"),
+            font=ctk.CTkFont(family=T.FONT_UI, size=16, weight="bold"),
+            text_color=T.GOLD,
+            anchor="w",
         ).pack(anchor="w", padx=4, pady=(2, 2))
         ctk.CTkLabel(
             head,
@@ -1029,13 +982,13 @@ class BotApp(ctk.CTk):
                 "o Hospital para Curar e o Campo de escoteiros para Escoteiros. "
                 "Marque e rode no MESMO zoom do módulo."
             ),
-            text_color="#9aa4b2",
+            text_color=T.MUTED,
             anchor="w",
             wraplength=560,
             justify="left",
         ).pack(fill="x", padx=4, pady=(0, 6))
         self.buildings_status = ctk.CTkLabel(
-            head, text="", text_color="#cfd8dc", anchor="w"
+            head, text="", text_color=T.MUTED, anchor="w"
         )
         self.buildings_status.pack(fill="x", padx=4, pady=(0, 4))
 
@@ -1093,7 +1046,16 @@ class BotApp(ctk.CTk):
             anchor="w",
         ).pack(fill="x", padx=4, pady=(0, 4))
 
-        slots = ctk.CTkScrollableFrame(parent, label_text="Slots das construções")
+        slots = ctk.CTkScrollableFrame(
+            parent,
+            label_text="Slots das construções",
+            fg_color=T.SURFACE_2,
+            corner_radius=12,
+            border_width=1,
+            border_color=T.BORDER,
+            label_fg_color=T.SURFACE_3,
+            label_text_color=T.GOLD,
+        )
         slots.pack(side="top", fill="both", expand=True, padx=8, pady=(0, 8))
         self.slot_labels.clear()
         for name in BUILDINGS:
@@ -1103,7 +1065,7 @@ class BotApp(ctk.CTk):
                 line,
                 text=f"○  {building_label(name)}",
                 anchor="w",
-                text_color="#9aa4b2",
+                text_color=T.MUTED,
             )
             lbl.pack(side="left", fill="x", expand=True)
             self.slot_labels[name] = lbl
@@ -1223,6 +1185,7 @@ class BotApp(ctk.CTk):
         save_config(self.config_data)
 
     def _refresh_train_panel(self) -> None:
+        self._refresh_readiness()
         lbl = getattr(self, "train_status_label", None)
         btn_lbl = getattr(self, "train_button_status", None)
         inst = self.selected_instance()
@@ -1541,6 +1504,7 @@ class BotApp(ctk.CTk):
         self._refresh_train_tier_cal_status()
         self._refresh_gather_panel()
         self._refresh_config_panel()
+        self._refresh_readiness()
 
     def _save_city_hall_level(self) -> None:
         inst = self.selected_instance()
@@ -1561,6 +1525,79 @@ class BotApp(ctk.CTk):
         save_config(self.config_data)
         self.append_log(inst.name, f"Prefeitura salva: nível {ch}")
 
+    def _tiers_calibrated(self) -> bool:
+        """True se há pontos de tier calibrados ou os 5 templates em assets."""
+        try:
+            src = self._train_tiers_source()
+            pts = src.get("train_tier_points") if isinstance(src, dict) else None
+            if isinstance(pts, list) and len(pts) >= 5:
+                return True
+            from src.paths import ASSETS
+
+            asset_dir = ASSETS / str(self.config_data.get("game_language") or "pt")
+            return all((asset_dir / f"train_tier_t{i}.png").exists() for i in range(1, 6))
+        except Exception:
+            return False
+
+    def _current_readiness_checks(self) -> list[Check]:
+        """Avalia a prontidão com o estado ATUAL da interface (sem salvar em disco)."""
+        from src.engine.modules import MODULES
+        from src.vision.matcher import TemplateMatcher
+
+        cfg = dict(self.config_data)
+        tasks = dict(cfg.get("tasks") or {})
+        for mod in MODULES:
+            var = (getattr(self, "module_vars", None) or {}).get(mod.id)
+            if var is not None:
+                tasks[mod.task] = bool(var.get())
+        cfg["tasks"] = tasks
+
+        queues = 0
+        try:
+            queues = sum(1 for q in self._gather_queues_from_ui() if q.get("enabled"))
+        except Exception:
+            queues = 0
+
+        matcher = TemplateMatcher(
+            str(cfg.get("game_language", "pt")),
+            float(cfg.get("match_threshold", 0.82)),
+        )
+        return evaluate_readiness(
+            cfg,
+            instance_selected=bool(self.selected_instance()),
+            building_points=self._building_points(),
+            has_template=matcher.has_template,
+            queues_enabled=queues,
+            tiers_calibrated=self._tiers_calibrated(),
+        )
+
+    def _refresh_readiness(self) -> None:
+        panel = getattr(self, "readiness_panel", None)
+        if panel is None:
+            return
+        try:
+            checks = self._current_readiness_checks()
+        except Exception as exc:
+            self.append_log("app", f"Falha ao verificar prontidão: {exc}")
+            return
+        self._last_checks = checks
+        panel.update_checks(checks)
+
+    def _recheck_readiness(self) -> None:
+        """Botão 'Verificar': reavalia e escreve as pendências no console."""
+        self._refresh_readiness()
+        checks = getattr(self, "_last_checks", None) or []
+        pendencias = checks_to_log(checks)
+        for level, message in pendencias:
+            self.append_log("pronto", message)
+        if not pendencias:
+            self.append_log("pronto", "Pronto para rodar: nenhuma pendência encontrada.")
+        else:
+            self.append_log(
+                "pronto",
+                f"Pronto para rodar: {len(pendencias)} pendência(s) — corrija antes de iniciar.",
+            )
+
     def _on_modules_changed(self) -> None:
         self._persist_module_flags()
         save_config(self.config_data)
@@ -1575,6 +1612,7 @@ class BotApp(ctk.CTk):
             "app",
             "Módulos: " + (", ".join(parts) if parts else "nenhum") + ".",
         )
+        self._refresh_readiness()
 
     def _persist_module_flags(self) -> None:
         """Espelha os checkboxes em config['tasks'] — nunca força módulo desligado."""
@@ -1613,59 +1651,39 @@ class BotApp(ctk.CTk):
         self._persist_train_tiers()
         save_config(self.config_data)
 
-    def _log_tag(self, message: str) -> str:
-        low = message.lower()
-        if any(k in low for k in ("falha", "erro", "error", "blocked", "bloqueado")):
-            return "err"
-        if any(k in low for k in ("aviso", "warn", "ainda", "aguardando", "offline", "sem ")):
-            return "warn"
-        if any(
-            k in low
-            for k in ("ok", "iniciado", "salvo", "coletado", "pronto", "online", "conectado", "ciclo conclu")
-        ):
-            return "ok"
-        if any(k in low for k in ("->", "tap", "tecla", " status=", "abrindo", "conectando", "treino")):
-            return "info"
-        if any(k in low for k in ("bot iniciado", "parando", "interface pronta", "tarefas:")):
-            return "gold"
-        return "dim"
-
     def append_log(self, instance: str, message: str) -> None:
-        stamp = datetime.now().strftime("%H:%M:%S")
-        line = f"[{stamp}] [{instance}] {message}\n"
-        tag = self._log_tag(message)
-        try:
-            from src.paths import ensure_runtime_dirs
-
-            ensure_runtime_dirs()
-            from src.paths import LOGS
-
-            log_path = LOGS / "console.log"
-            with log_path.open("a", encoding="utf-8") as fh:
-                fh.write(line)
-        except Exception:
-            pass
+        """Registra uma linha no console (com nível, ícone e cor)."""
+        panel = getattr(self, "log_panel", None)
+        if panel is None:
+            return
 
         def _write() -> None:
-            box = getattr(self, "log_box", None)
-            if box is None:
-                return
             try:
-                tb = box._textbox  # noqa: SLF001
-                start_idx = tb.index("end-1c")
-                tb.insert("end", line)
-                end_idx = tb.index("end-1c")
-                tb.tag_add(tag, start_idx, end_idx)
-                tb.see("end")
+                panel.append(instance, message)
             except Exception:
-                box.insert("end", line)
-                box.see("end")
-            self._log_line_count = getattr(self, "_log_line_count", 0) + 1
-            lbl = getattr(self, "log_count_label", None)
-            if lbl is not None:
-                lbl.configure(text=f"{self._log_line_count} linhas")
+                pass
 
-        self.after(0, _write)
+        try:
+            self.after(0, _write)
+        except RuntimeError:
+            _write()
+
+    def _on_log_stats(self, errors: int, warnings: int) -> None:
+        """Mostra/oculta o pill de alerta da topbar conforme falhas do log."""
+        pill = getattr(self, "alert_pill", None)
+        if pill is None:
+            return
+        try:
+            if errors:
+                pill.configure(text=f"  ✖ {errors} erro(s)  ", text_color=T.RED)
+                pill.pack(side="right", padx=(10, 0))
+            elif warnings:
+                pill.configure(text=f"  ⚠ {warnings} aviso(s)  ", text_color=T.AMBER)
+                pill.pack(side="right", padx=(10, 0))
+            else:
+                pill.pack_forget()
+        except Exception:
+            pass
 
     def _device_for(self, inst: BlueStacksInstance) -> AdbDevice:
         from src.adb.ldplayer import adb_path_from_config
@@ -2075,13 +2093,9 @@ class BotApp(ctk.CTk):
             pill.configure(text="  parado  ", fg_color=T.DIM, text_color=T.BG)
 
     def _clear_log(self) -> None:
-        box = getattr(self, "log_box", None)
-        if box is not None:
-            box.delete("1.0", "end")
-        self._log_line_count = 0
-        lbl = getattr(self, "log_count_label", None)
-        if lbl is not None:
-            lbl.configure(text="0 linhas")
+        panel = getattr(self, "log_panel", None)
+        if panel is not None:
+            panel.clear()
 
     def start_bot(self) -> None:
         self._sync_config()

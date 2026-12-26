@@ -168,3 +168,46 @@ def nav_item(
     )
     btn.pack(side="left", fill="x", expand=True, padx=(10, 0))
     return btn, indicator, badge
+
+
+def module_header(
+    parent,
+    title: str,
+    subtitle: str | None = None,
+    *,
+    badge: str = "",
+    badge_color: str = T.GREEN,
+) -> ctk.CTkFrame:
+    """Cabeçalho padrão das abas de módulo: título, selo de estado e descrição."""
+    head = ctk.CTkFrame(parent, fg_color="transparent")
+    head.pack(fill="x", padx=6, pady=(6, 0))
+
+    row = ctk.CTkFrame(head, fg_color="transparent")
+    row.pack(fill="x")
+    ctk.CTkLabel(
+        row,
+        text=title,
+        font=ctk.CTkFont(family=T.FONT_UI, size=16, weight="bold"),
+        text_color=T.GOLD,
+        anchor="w",
+    ).pack(side="left")
+    if badge:
+        pill(row, badge, badge_color, fg=T.BG).pack(side="right")
+
+    if subtitle:
+        ctk.CTkLabel(
+            head,
+            text=subtitle,
+            text_color=T.MUTED,
+            wraplength=560,
+            justify="left",
+            anchor="w",
+        ).pack(anchor="w", pady=(4, 12))
+    return head
+
+
+def tool_row(parent) -> ctk.CTkFrame:
+    """Linha de botões de ação com espaçamento padronizado."""
+    row = ctk.CTkFrame(parent, fg_color="transparent")
+    row.pack(fill="x", padx=6, pady=(0, 8))
+    return row

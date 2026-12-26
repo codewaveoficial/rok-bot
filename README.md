@@ -84,7 +84,30 @@ No passo **Bot**:
   - **Construções** — marcar Prefeitura, Academia, Hospital, Taverna, Campo de escoteiros etc.
   - **Coletas** — filas de coleta (recurso + nível)
   - **Configuração** — Testar ADB, Ajustar 1280×720, Capturar template, Diagnóstico, Teste seco, Acordar tela
-- **Console ao vivo**: cada tap, status e erro
+- **Pronto para rodar**: painel que valida os pré-requisitos dos módulos ativos
+  (farm selecionada, campos de treino, filas de coleta, templates…) com ✔/⚠/✖.
+  O botão **Verificar** escreve as pendências no console.
+- **Console ao vivo**: cada tap, status e erro — com nível, cor e filtro (veja abaixo)
+
+### Console e diagnóstico de falhas
+
+Cada linha do console recebe um nível automático e um ícone:
+
+| Ícone | Nível | Cor | Exemplo |
+| --- | --- | --- | --- |
+| ✖ | erro | vermelho com fundo | `Falha ao conectar no ADB` |
+| ⚠ | aviso | âmbar com fundo | `Ainda aguardando a tela carregar` |
+| ✔ | ok | verde | `Conexão online` |
+| • | info | azul | `tap 120,340` |
+| ★ | destaque | dourado | `Bot iniciado — tarefas: popups, treino` |
+
+- **Filtro** `Tudo / Erros / Avisos` mostra só o que interessa quando algo quebra.
+- **Busca** por texto filtra por farm, módulo ou mensagem (ex.: `Farm_1`).
+- **Contadores** no cabeçalho (`✖ 2 erro(s) · ⚠ 1 aviso(s)`) e pill de alerta na barra
+  superior assim que aparece a primeira falha.
+- **Exportar** grava todas as linhas em `logs/console_export_<data>.txt`.
+- No disco: `logs/console.log` (tudo) e `logs/errors.log` (só erro/aviso) — mande
+  esse arquivo junto com um print quando for reportar um problema.
 
 ### Fluxo recomendado
 
