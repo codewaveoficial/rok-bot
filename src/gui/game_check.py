@@ -8,6 +8,7 @@ import customtkinter as ctk
 from src.adb.bluestacks import InstanceProbe
 from src.adb.game import GameInstallStatus, probe_game_on_instances
 from src.config import save_config
+from src.gui import components as C
 from src.gui import theme as T
 
 LogFn = Callable[[str, str], None]
@@ -31,22 +32,13 @@ class GameCheckFrame(ctk.CTkFrame):
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
 
-        hero = ctk.CTkFrame(
-            self, fg_color=T.SURFACE_2, corner_radius=12, border_width=1, border_color=T.BORDER
-        )
+        hero = C.card(self)
         hero.grid(row=0, column=0, sticky="ew", padx=4, pady=(0, 10))
-        ctk.CTkLabel(
+        C.section_title(
             hero,
-            text="Verificar jogo",
-            font=ctk.CTkFont(family=T.FONT_UI, size=20, weight="bold"),
-            text_color=T.GOLD,
-        ).pack(anchor="w", padx=16, pady=(14, 2))
-        ctk.CTkLabel(
-            hero,
-            text="Checa se Rise of Kingdoms está em cada farm online (via ADB).",
-            text_color=T.MUTED,
-            font=ctk.CTkFont(family=T.FONT_UI, size=12),
-        ).pack(anchor="w", padx=16, pady=(0, 10))
+            "Verificar jogo",
+            "Checa se Rise of Kingdoms está em cada farm online (via ADB).",
+        ).pack(anchor="w", padx=16, pady=(14, 10))
 
         bar = ctk.CTkFrame(hero, fg_color="transparent")
         bar.pack(fill="x", padx=12, pady=(0, 12))
@@ -57,16 +49,9 @@ class GameCheckFrame(ctk.CTkFrame):
             text_color=T.TEXT,
         )
         self.summary.pack(side="left", padx=4)
-        ctk.CTkButton(
-            bar,
-            text="Verificar de novo",
-            width=150,
-            height=34,
-            command=self.refresh_async,
-            fg_color=T.GREEN_DARK,
-            hover_color=T.GREEN,
-            corner_radius=10,
-        ).pack(side="right", padx=4)
+        C.primary_button(bar, "Verificar de novo", self.refresh_async, width=160).pack(
+            side="right", padx=4
+        )
 
         self.cards = ctk.CTkScrollableFrame(
             self,
@@ -141,7 +126,7 @@ class GameCheckFrame(ctk.CTkFrame):
             ctk.CTkLabel(
                 self.cards,
                 text="Nenhuma instância. Volte ao passo 1.",
-                text_color="#e57373",
+                text_color=T.RED,
             ).pack(anchor="w", padx=12, pady=16)
             return
 
@@ -168,7 +153,7 @@ class GameCheckFrame(ctk.CTkFrame):
         stored = (self.config_data.get("instances") or {}).get(inst.name) or {}
         label = stored.get("label") or inst.display_name
 
-        card = ctk.CTkFrame(self.cards, fg_color=("gray92", "#141b24"), corner_radius=12)
+        card = C.card(self.cards, fg_color=T.SURFACE_2, corner_radius=14)
         card.pack(fill="x", padx=8, pady=8)
 
         top = ctk.CTkFrame(card, fg_color="transparent")
@@ -176,10 +161,10 @@ class GameCheckFrame(ctk.CTkFrame):
         ctk.CTkLabel(top, text=label, font=ctk.CTkFont(size=16, weight="bold")).pack(
             side="left"
         )
-        ctk.CTkLabel(top, text=inst.name, text_color="#9aa4b2").pack(side="left", padx=10)
+        ctk.CTkLabel(top, text=inst.name, text_color=T.MUTED).pack(side="left", padx=10)
 
         if not item.online:
-            badge = ("● OFFLINE", "#e57373")
+            badge = ("● OFFLINE", T.RED)
             tip = "Inicie a instância no passo 1 e verifique de novo."
         elif item.installed:
             badge = ("● RoK OK", "#81c784")

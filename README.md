@@ -51,7 +51,7 @@ os templates não batem.
 | Módulo | Status | Como funciona | Pré-requisito |
 |--------|--------|---------------|---------------|
 | **Treino** | ✅ Pronto | Templates + pontos marcados; seleciona tier T1–T5 | Marcar 4 campos na aba Treino |
-| **Coletas (mapa)** | ✅ Pronto | Lupa → recurso → nível → BUSCAR → marcha | Filas na aba Coletas + templates |
+| **Coletas (mapa)** | ✅ Pronto | Cidade → mapa → lupa → recurso → zera o nível e sobe até o escolhido → BUSCAR → marcha; se não houver campo no nível, tenta os níveis abaixo | Filas na aba Coletas + templates |
 | **Coleta na cidade** | ✅ Pronto | Bolhas de recurso por cor | — |
 | **Aliança (ajuda)** | ✅ Pronto | Badge de ajuda por cor | — |
 | **Pop-ups** | ✅ Pronto | Fecha X por **forma** (cinza/branco/dourado/vermelho), cor ou template; reconhece popup de evento/loja | `close` opcional |
@@ -72,7 +72,8 @@ sem campo marcado) e avisa no console.
 
 ## Interface
 
-Assistente em 3 passos: **Instâncias → Jogo → Bot**.
+Visual de aplicativo moderno (tema escuro, sidebar de navegação, cartões e
+console ao vivo). Assistente em 3 passos: **Instâncias → Jogo → Bot**.
 
 No passo **Bot**:
 
@@ -92,7 +93,9 @@ No passo **Bot**:
 3. Abra a GUI e selecione a farm
 4. Aba **Treino**: marque os 4 campos e um lugar vazio
 5. Aba **Construções**: marque a Prefeitura (e Academia/Hospital/Taverna se for usar)
-6. Aba **Coletas**: crie as filas
+6. Aba **Coletas**: crie as filas (recurso + nível de 1 a 12). O bot zera o nível
+   antes de subir até o escolhido e, se não houver campo naquele nível, tenta os
+   níveis abaixo até o 1.
 7. Marque os módulos desejados e clique em **Iniciar**
 
 ---
