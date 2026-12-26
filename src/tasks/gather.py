@@ -10,6 +10,8 @@ Por fila ativa na GUI:
 """
 from __future__ import annotations
 
+import time
+
 import numpy as np
 
 from src.tasks.base import BaseTask, TaskContext
@@ -33,9 +35,11 @@ from src.vision.gather_ui import (
     find_search_buscar,
     find_search_level_controls,
     has_selectable_troops,
+    troop_panel_visible,
     is_search_panel_really_open,
     level_controls_from_buscar,
-    looks_like_march_panel,
+    march_button_present,
+    march_panel_open,
     looks_like_search_panel,
     march_button_is_ready,
 )
@@ -115,6 +119,9 @@ class GatherTask(BaseTask):
                         f"tentando nv.{level - 1}."
                     )
                     continue
+                if result == "fail":
+                    # Painel pode ter ficado aberto: fecha sem clicar no topo.
+                    self._cancel_march_ui(ctx)
                 break
             if cancel_rest:
                 break
@@ -636,15 +643,72 @@ class GatherTask(BaseTask):
             march_pt = (int(w * MARCH_BUTTON[0]), int(h * MARCH_BUTTON[1]))
             ctx.log(f"Coleta: Marchar [layout] em ({march_pt[0]},{march_pt[1]}).")
         ctx.tap_xy(march_pt[0], march_pt[1], "Marchar")
-        ctx.wait(1.0)
+        return self._await_march_sent(
+            ctx, queue_no=queue_no, label=label, level=level, march_pt=march_pt
+        )
 
-        after = ctx.shot(refresh=True)
-        if looks_like_march_panel(after) and not march_button_is_ready(after):
-            ctx.log(f"Fila {queue_no}: marcha não enviou — sem tropas.")
-            return "no_troops"
+    def _await_march_sent(
+        self,
+        ctx: TaskContext,
+        *,
+        queue_no: int,
+        label: str,
+        level: int,
+        march_pt: tuple[int, int],
+        timeout_s: float = 4.0,
+        retry_after_s: float = 1.2,
+    ) -> str:
+        """Confirma o envio pelo **fechamento do painel**, não por um frame só.
 
-        ctx.log(f"Fila {queue_no}: marcha enviada ({label} nv.{level}).")
-        return "sent"
+        Antes: 1 screenshot logo após o clique. Se o painel ainda estivesse
+        animando (ou um amarelo do mapa parecesse o botão), o bot concluía
+        "marcha não enviou" — cancelava as outras filas e ainda clicava no topo
+        da tela (área de eventos). Agora: espera o painel fechar, repete o clique
+        uma única vez se o MARCHAR continuar disponível e nunca chuta clique.
+        """
+        started = time.monotonic()
+        retapped = False
+        last_ready = False
+
+        while True:
+            if ctx.aborted():
+                return "fail"
+            shot = ctx.shot(refresh=True)
+            if not march_panel_open(shot):
+                ctx.log(f"Fila {queue_no}: marcha enviada ({label} nv.{level}).")
+                return "sent"
+
+            last_ready = march_button_is_ready(shot)
+            elapsed = time.monotonic() - started
+            # Painel aberto + tropas na lista + botão pronto depois de 1.2s =
+            # clique não pegou. (Sem tropas visíveis pode ser o mapa/bolha de
+            # marcha: nesse caso não repetimos o clique.)
+            if (
+                last_ready
+                and not retapped
+                and elapsed > retry_after_s
+                and troop_panel_visible(shot)
+            ):
+                ctx.log(f"Fila {queue_no}: MARCHAR ainda disponível — repetindo o clique.")
+                ctx.tap_xy(march_pt[0], march_pt[1], "Marchar (repetir)")
+                retapped = True
+                ctx.wait(0.7)
+                continue
+            if elapsed > timeout_s:
+                break
+            ctx.wait(0.35)
+
+        if last_ready:
+            ctx.log(
+                f"Fila {queue_no}: painel de marcha continua aberto — "
+                "não confirmei o envio (não vou cancelar as outras filas)."
+            )
+        else:
+            ctx.log(
+                f"Fila {queue_no}: MARCHAR desabilitado após o clique — "
+                "sem tropas nesta fila (as demais seguem)."
+            )
+        return "fail"
 
     def _find_novas_tropas(
         self, ctx: TaskContext, *, w: int, h: int
@@ -855,15 +919,39 @@ class GatherTask(BaseTask):
             ctx.log(f"Coleta: falha ao salvar debug REUNIR: {exc}")
 
     def _cancel_march_ui(self, ctx: TaskContext) -> None:
-        """Fecha painel de marcha / busca e volta ao mapa limpo."""
+        """Fecha painel de marcha/busca **sem clicar às cegas no topo da tela**.
+
+        O topo direito é onde ficam os ícones de evento/loja: um clique ali abre
+        um popup e atrapalha a fila seguinte. Aqui só fechamos com o X detectado
+        (por forma ou vermelho) e com ``clear_ui``, que nunca usa ESC nem o
+        canto superior direito.
+        """
         shot = ctx.shot(refresh=True)
+        if not march_panel_open(shot) and not is_search_panel_really_open(
+            shot, getattr(ctx, "matcher", None)
+        ):
+            ctx.clear_ui(rounds=1)
+            return
+
+        try:
+            from src.vision.close_button import find_close_button
+
+            hit = find_close_button(shot)
+            if hit is not None:
+                ctx.tap_xy(hit.x, hit.y, "X painel marcha")
+                ctx.wait(0.45)
+                shot = ctx.shot(refresh=True)
+        except Exception as exc:
+            ctx.log(f"Coleta: detector de X falhou ({exc}).")
+
         red = ctx.find_red_close_button(shot)
         if red is not None:
-            ctx.tap_xy(red[0], red[1], "X painel")
-            ctx.wait(0.35)
-        else:
-            # Evita canto das gemas (0.96,0.08 era bloqueado)
-            w, h = ctx.size(shot)
-            ctx.tap_xy(int(w * 0.93), int(h * 0.14), "fechar marcha")
+            ctx.tap_xy(red[0], red[1], "X vermelho")
             ctx.wait(0.4)
+
         ctx.clear_ui(rounds=2)
+        if march_panel_open(ctx.shot(refresh=True)):
+            ctx.log(
+                "Coleta: painel de marcha continua aberto — não cliquei no topo "
+                "(área de eventos). O próximo ciclo tenta de novo."
+            )
