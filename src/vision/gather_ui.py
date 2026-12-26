@@ -618,8 +618,13 @@ def march_button_is_ready(shot) -> bool:
     return r > 150 and g > 100 and r > b + 40 and g > b + 20
 
 
-def has_selectable_troops(shot) -> bool:
-    """Há tropas para enviar? (contadores / sliders com cor, não só zeros cinza)."""
+def troop_panel_visible(shot) -> bool:
+    """Lista de tropas visível (barras verdes/UI clara) — sem olhar o botão MARCHAR.
+
+    ``has_selectable_troops`` cai no ``march_button_is_ready`` como último
+    recurso, o que volta a ser verdade com um amarelo qualquer do mapa. Esta
+    versão serve para confirmar que o painel de tropas está mesmo na tela.
+    """
     import numpy as np
 
     h, w = shot.shape[:2]
@@ -640,6 +645,49 @@ def has_selectable_troops(shot) -> bool:
     colorful = (np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)) > 40
     if float(green_bar.mean()) > 0.004:
         return True
-    if float(bright_ui.mean()) > 0.02 and float(colorful.mean()) > 0.08:
+    return float(bright_ui.mean()) > 0.02 and float(colorful.mean()) > 0.08
+
+
+def has_selectable_troops(shot) -> bool:
+    """Há tropas para enviar? (contadores / sliders com cor, não só zeros cinza)."""
+    if troop_panel_visible(shot):
         return True
     return march_button_is_ready(shot)
+
+
+def march_button_present(shot) -> tuple[int, int] | None:
+    """Centro do MARCHAR amarelo **no lugar esperado** (âncora 0.82/0.88).
+
+    ``find_march_button_color`` aceita qualquer amarelo grande no canto inferior
+    direito; no mapa isso pega tile dourado ou a seta da marcha recém-enviada e
+    faz o bot achar que o painel continua aberto. Aqui o centro precisa estar
+    perto da âncora do botão.
+    """
+    pt = find_march_button_color(shot)
+    if pt is None:
+        return None
+    h, w = shot.shape[:2]
+    ax, ay = w * MARCH_BUTTON[0], h * MARCH_BUTTON[1]
+    if abs(pt[0] - ax) > w * 0.12 or abs(pt[1] - ay) > h * 0.10:
+        return None
+    return pt
+
+
+def march_panel_open(shot) -> bool:
+    """Painel de marcha aberto: MARCHAR amarelo no lugar, ou o botão cinza.
+
+    Serve para decidir se a marcha saiu (painel fecha) sem confundir com o mapa.
+    """
+    if march_button_present(shot) is not None:
+        return True
+    h, w = shot.shape[:2]
+    ax, ay = int(w * MARCH_BUTTON[0]), int(h * MARCH_BUTTON[1])
+    rad = 14
+    patch = shot[max(0, ay - rad) : min(h, ay + rad), max(0, ax - rad) : min(w, ax + rad)]
+    if patch.size == 0:
+        return False
+    m = patch.mean(axis=(0, 1))
+    r, g, b = float(m[0]), float(m[1]), float(m[2])
+    sat = max(r, g, b) - min(r, g, b)
+    # MARCHAR desabilitado: cinza claro quase sem saturação
+    return 70 < r < 215 and 70 < g < 215 and 70 < b < 215 and sat < 26
