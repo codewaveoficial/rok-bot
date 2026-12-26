@@ -75,3 +75,19 @@ def classify_screen(
     if is_map:
         return ScreenState.MAP
     return ScreenState.UNKNOWN
+
+
+def is_black_frame(screenshot: np.ndarray, *, max_mean: float = 12.0, max_std: float = 12.0) -> bool:
+    """Detecta tela preta/blank (bloqueio de tela do emulador ou app travado).
+
+    Um frame de jogo tem textura (desvio padrão alto); um frame bloqueado é
+    quase uniforme e escuro. Evita falsos positivos com telas escuras do jogo.
+    """
+    if screenshot is None or screenshot.size == 0:
+        return True
+    import cv2
+
+    gray = cv2.cvtColor(screenshot, cv2.COLOR_RGB2GRAY)
+    mean = float(gray.mean())
+    std = float(gray.std())
+    return mean < max_mean and std < max_std

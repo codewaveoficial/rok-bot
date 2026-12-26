@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -137,16 +138,19 @@ def _adb_port_for_index(index: int) -> int:
 
 
 def _parse_list2_line(line: str) -> EmulatorInstance | None:
-    """Formato list2: index,title,topWnd,bindWnd,androidStarted,pid,vboxPid,width,height,dpi"""
-    parts = [p.strip() for p in line.strip().split(",")]
-    if len(parts) < 10:
+    """Formato list2: index,title,topWnd,bindWnd,androidStarted,pid,vboxPid,width,height,dpi.
+
+    Aceita também o `list` antigo (7 campos, sem resolução) e aspas nos campos.
+    """
+    parts = [p.strip().strip('"') for p in line.strip().split(",")]
+    if len(parts) < 7:
         return None
     try:
         index = int(parts[0])
         display = parts[1] or f"LDPlayer-{index}"
-        width = int(parts[7])
-        height = int(parts[8])
-        dpi = int(parts[9])
+        width = int(parts[7]) if len(parts) > 7 else 0
+        height = int(parts[8]) if len(parts) > 8 else 0
+        dpi = int(parts[9]) if len(parts) > 9 else 0
     except ValueError:
         return None
     name = f"leidian{index}"
@@ -181,10 +185,15 @@ def _parse_vm_config(path: Path) -> EmulatorInstance | None:
     except (TypeError, ValueError):
         width = height = dpi = 0
     display = str(data.get("statusSettings.playerName") or stem)
+    raw_port = data.get("advancedSettings.adbPort") or data.get("adbPort")
+    try:
+        adb_port = int(raw_port) if raw_port else _adb_port_for_index(index)
+    except (TypeError, ValueError):
+        adb_port = _adb_port_for_index(index)
     return EmulatorInstance(
         name=stem,
         display_name=display,
-        adb_port=_adb_port_for_index(index),
+        adb_port=adb_port,
         width=width,
         height=height,
         dpi=dpi,
@@ -192,13 +201,14 @@ def _parse_vm_config(path: Path) -> EmulatorInstance | None:
     )
 
 
-def list_instances_via_console(config: dict[str, Any] | None = None) -> list[EmulatorInstance]:
+def _run_console_list(config: dict[str, Any] | None, command: str) -> str:
     exe = console_path(config)
     if not exe.exists():
-        return []
+        return ""
     try:
         completed = subprocess.run(
-            [str(exe), "list2"],
+            [str(exe), command],
+            cwd=str(exe.parent),
             capture_output=True,
             text=True,
             timeout=12,
@@ -207,13 +217,21 @@ def list_instances_via_console(config: dict[str, Any] | None = None) -> list[Emu
             errors="ignore",
         )
     except Exception:
-        return []
+        return ""
+    return completed.stdout or ""
+
+
+def list_instances_via_console(config: dict[str, Any] | None = None) -> list[EmulatorInstance]:
+    """Lista instâncias via ldconsole. Tenta `list2` e, se vazio, `list`."""
     out: list[EmulatorInstance] = []
-    for line in (completed.stdout or "").splitlines():
-        inst = _parse_list2_line(line)
-        if inst is not None:
-            out.append(inst)
-    return out
+    for command in ("list2", "list"):
+        for line in _run_console_list(config, command).splitlines():
+            inst = _parse_list2_line(line)
+            if inst is not None and all(i.name != inst.name for i in out):
+                out.append(inst)
+        if out:
+            break
+    return sorted(out, key=lambda i: i.index)
 
 
 def parse_ldplayer_vms(config_dir: str | Path | None = None) -> list[EmulatorInstance]:
@@ -231,12 +249,36 @@ def parse_ldplayer_vms(config_dir: str | Path | None = None) -> list[EmulatorIns
 
 
 def parse_emulator_instances(config: dict[str, Any]) -> list[EmulatorInstance]:
-    """Lista instâncias LDPlayer (console primeiro, fallback nos .config)."""
+    """Lista instâncias LDPlayer.
+
+    O console (`ldconsole list2`) é a fonte principal; os `.config` das VMs
+    complementam porta ADB e resolução (o console nem sempre informa a porta
+    real usada pelo LDPlayer).
+    """
     via_console = list_instances_via_console(config)
-    if via_console:
-        return via_console
-    vms = config.get("ldplayer_vms_config")
-    return parse_ldplayer_vms(vms)
+    vms = parse_ldplayer_vms(config.get("ldplayer_vms_config"))
+    if not via_console:
+        return vms
+
+    by_name = {inst.name: inst for inst in vms}
+    merged: list[EmulatorInstance] = []
+    for inst in via_console:
+        vm = by_name.get(inst.name)
+        if vm is None:
+            merged.append(inst)
+            continue
+        merged.append(
+            EmulatorInstance(
+                name=inst.name,
+                display_name=inst.display_name or vm.display_name,
+                adb_port=vm.adb_port or inst.adb_port,
+                width=vm.width or inst.width,
+                height=vm.height or inst.height,
+                dpi=vm.dpi or inst.dpi,
+                index=inst.index,
+            )
+        )
+    return merged
 
 
 # Compat: GUI antiga chama parse_bluestacks_conf
@@ -265,6 +307,7 @@ def _run_console(config: dict[str, Any] | None, args: list[str], timeout: int = 
     try:
         completed = subprocess.run(
             [str(exe), *args],
+            cwd=str(exe.parent),
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -375,17 +418,30 @@ def open_multi_instance_manager(config: dict[str, Any] | None = None) -> str:
     return _run_console(config, ["list2"])
 
 
-def probe_instance(inst: EmulatorInstance, adb_path: str) -> InstanceProbe:
+def probe_instance(
+    inst: EmulatorInstance,
+    adb_path: str,
+    *,
+    attempts: int = 2,
+    delay_s: float = 1.0,
+) -> InstanceProbe:
+    """Conecta e verifica ADB/boot. Repete algumas vezes (boot do emulador é lento)."""
     from src.adb.device import AdbDevice
 
     device = AdbDevice(adb_path, inst.serial, input_backend="win32", window_title=inst.display_name)
-    try:
-        device.connect()
-        online = device.is_online()
-        detail = "online" if online else "offline"
-        return InstanceProbe(inst, online, detail)
-    except Exception as exc:
-        return InstanceProbe(inst, False, str(exc))
+    last = ""
+    for attempt in range(max(1, int(attempts))):
+        try:
+            device.connect()
+            if device.is_online():
+                booted = device.boot_completed()
+                return InstanceProbe(inst, True, "online" if booted else "online (iniciando)")
+            last = "offline"
+        except Exception as exc:
+            last = str(exc)
+        if attempt + 1 < max(1, int(attempts)):
+            time.sleep(max(0.0, float(delay_s)))
+    return InstanceProbe(inst, False, last or "offline")
 
 
 def probe_all_instances(

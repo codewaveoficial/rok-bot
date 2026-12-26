@@ -49,6 +49,7 @@ DEFAULTS: dict[str, Any] = {
         {"enabled": False, "resource": "gold", "level": 1},
         {"enabled": False, "resource": "food", "level": 1},
     ],
+    "adb_boot_timeout_s": 90,
     "idle_after_cycles": 2,
     "idle_sleep_s": 45,
     "aggressive_close": True,

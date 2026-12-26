@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from typing import Any, Callable
 
 import customtkinter as ctk
@@ -280,11 +281,53 @@ class InstanceManagerFrame(ctk.CTkFrame):
         try:
             msg = launch_instance(inst, self.config_data)
             self.log_fn(inst.name, msg)
-            self.status_bar.configure(text=msg + " — aguarde boot e clique Atualizar.")
+            self.status_bar.configure(
+                text=f"{inst.name}: iniciando — aguardando ADB/boot (até 2 min)..."
+            )
             self.after(4000, self.refresh_async)
+            self._wait_online(inst)
         except Exception as exc:
             self.log_fn(inst.name, f"Falha ao iniciar: {exc}")
             self.status_bar.configure(text=f"Falha ao iniciar {inst.name}: {exc}")
+
+    def _wait_online(self, inst: BlueStacksInstance) -> None:
+        """Fica sondando o ADB até a instância terminar de subir (até ~2 min)."""
+
+        def work() -> None:
+            from src.adb.ldplayer import adb_path_from_config, probe_instance
+
+            adb = adb_path_from_config(self.config_data)
+            for _ in range(30):  # 30 x 4s = 120s
+                probe = probe_instance(inst, adb)
+                if probe.online:
+                    self.after(0, lambda p=probe: self._mark_probe(p))
+                    return
+                time.sleep(4)
+            self.after(
+                0,
+                lambda: self.status_bar.configure(
+                    text=(
+                        f"{inst.name}: ADB não ficou online. Ative o ADB debug "
+                        "(conexão local) no LDPlayer e clique Atualizar."
+                    )
+                ),
+            )
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _mark_probe(self, probe: InstanceProbe) -> None:
+        for idx, current in enumerate(self.probes):
+            if current.instance.name == probe.instance.name:
+                self.probes[idx] = probe
+                break
+        else:
+            self.probes.append(probe)
+        self._render_cards()
+        self._update_summary()
+        self.log_fn(probe.instance.name, f"ADB online ({probe.detail}).")
+        self.status_bar.configure(text=f"{probe.instance.name}: online.")
+        if self.on_changed:
+            self.on_changed()
 
     def _open_mim(self) -> None:
         try:

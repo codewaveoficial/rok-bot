@@ -14,6 +14,7 @@ from src.tasks.base import TaskContext
 from src.vision.captcha import VERIFICATION_TEMPLATES
 from src.vision.inventory import CRITICAL_TEMPLATES, OPTIONAL_TEMPLATES
 from src.vision.matcher import TemplateMatcher
+from src.vision.screen_state import is_black_frame
 
 # Templates que valem a pena reportar com score/posição
 _REPORT_TEMPLATES: tuple[str, ...] = (
@@ -43,6 +44,11 @@ def diagnose_screenshot(
     """Retorna linhas legíveis descrevendo o frame. Nunca clica."""
     h, w = screenshot.shape[:2]
     lines: list[str] = [f"Resolução do frame: {w}x{h}"]
+    if is_black_frame(screenshot):
+        lines.append(
+            "Tela: PRETA/VAZIA — possível bloqueio de tela do LDPlayer. "
+            "O worker tenta acordar/desbloquear sozinho."
+        )
     if (w, h) != (1280, 720):
         lines.append("  ⚠ Esperado 1280x720 — templates podem não bater.")
 

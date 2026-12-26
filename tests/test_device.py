@@ -53,3 +53,29 @@ def test_is_online_parses_devices() -> None:
     device = AdbDevice("adb.exe", "127.0.0.1:5555")
     device._run = lambda args, binary=False: "127.0.0.1:5555\tdevice\n"  # type: ignore[method-assign]
     assert device.is_online() is True
+
+
+def test_wake_up_sends_unlock_sequence(monkeypatch: pytest.MonkeyPatch) -> None:
+    device = AdbDevice("adb.exe", "127.0.0.1:5555")
+    calls: list[list[str]] = []
+
+    def fake_run(self, args, binary: bool = False):
+        calls.append(list(args))
+        return ""
+
+    monkeypatch.setattr(AdbDevice, "_run", fake_run)
+    result = device.wake_up()
+    assert "WAKEUP" in result
+    assert "swipe up" in result
+    joined = [" ".join(c) for c in calls]
+    assert any("keyevent 224" in c for c in joined)
+    assert any("keyevent 82" in c for c in joined)
+    assert any("dismiss-keyguard" in c for c in joined)
+
+
+def test_boot_completed_reads_prop(monkeypatch: pytest.MonkeyPatch) -> None:
+    device = AdbDevice("adb.exe", "127.0.0.1:5555")
+    monkeypatch.setattr(AdbDevice, "_run", lambda self, args, binary=False: "1\n")
+    assert device.boot_completed() is True
+    monkeypatch.setattr(AdbDevice, "_run", lambda self, args, binary=False: "")
+    assert device.boot_completed() is False

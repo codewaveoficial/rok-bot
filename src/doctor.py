@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from src.config import validate_config
 from src.vision.captcha import VERIFICATION_TEMPLATES
 from src.vision.inventory import CRITICAL_TEMPLATES, OPTIONAL_TEMPLATES, template_status
 from src.vision.matcher import TemplateMatcher
+from src.vision.screen_state import is_black_frame
 
 
 def _ok(ok: bool) -> str:
@@ -100,7 +102,23 @@ def run_doctor(config: dict[str, Any], *, deep: bool = True) -> tuple[list[str],
             try:
                 device = AdbDevice(adb, instance_serial(online_inst, config))
                 device.connect()
+                booted = device.boot_completed()
+                lines.append(
+                    f"{_ok(booted)} boot_completed: "
+                    + ("sim" if booted else "não (ainda iniciando?)")
+                )
                 shot = device.screenshot()
+                if is_black_frame(shot):
+                    lines.append(
+                        "[ AVISO] screenshot preto — possível bloqueio de tela do LDPlayer."
+                    )
+                    lines.append("        tentando acordar/desbloquear: " + device.wake_up())
+                    time.sleep(2.0)
+                    shot = device.screenshot()
+                    if is_black_frame(shot):
+                        problems.append(
+                            "Tela continua preta — verifique o bloqueio de tela do LDPlayer."
+                        )
                 h, w = shot.shape[:2]
                 lines.append(f"{_ok(w == 1280 and h == 720)} screenshot ADB: {w}x{h}")
                 if (w, h) != (1280, 720):
@@ -110,6 +128,10 @@ def run_doctor(config: dict[str, Any], *, deep: bool = True) -> tuple[list[str],
                 problems.append("Não foi possível capturar screenshot via ADB.")
     elif deep:
         lines.append("[ AVISO] nenhuma instância online para teste de ADB/jogo.")
+        lines.append(
+            "        Se a instância está aberta e mesmo assim offline, ative o ADB debug "
+            "(conexão local) nas configurações do LDPlayer."
+        )
         if instances:
             problems.append(
                 "Nenhuma instância online — inicie o LDPlayer (ou use --start <instância>)."
