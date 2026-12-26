@@ -202,6 +202,25 @@ class TaskContext:
         use_ocr = bool(self.config.get("use_ocr_buttons", True))
         return vision_auto.find_action(screenshot, kind, near=near, use_ocr=use_ocr)
 
+    def _close_point_allowed(self, shot: np.ndarray, x: int, y: int) -> bool:
+        """Ponto de 'fechar' na faixa superior exige um painel (ou fundo claro).
+
+        A barra de eventos do topo tem ícones vermelhos e formas de X: sem esta
+        guarda o bot "fecha" um evento e abre a loja. Um X de verdade fica na
+        borda de um painel claro/colored.
+        """
+        h, w = shot.shape[:2]
+        if y >= h * 0.18:
+            return True
+        if point_on_panel(shot, x, y):
+            return True
+        y0, y1 = max(0, y - 18), min(h, y + 18)
+        x0, x1 = max(0, x - 40), min(w, x + 10)
+        neigh = shot[y0:y1, x0:x1]
+        if neigh.size == 0:
+            return False
+        return float(neigh.mean()) > 130
+
     def click_auto(
         self,
         screenshot: np.ndarray,
@@ -225,11 +244,7 @@ class TaskContext:
             if self._looks_like_overlay(screenshot):
                 shape = find_close_button(screenshot)
                 if shape is not None:
-                    h = screenshot.shape[0]
-                    # Topo da tela sem painel detectado = ícone de evento, não X.
-                    if shape.y < h * 0.18 and not point_on_panel(
-                        screenshot, shape.x, shape.y
-                    ):
+                    if not self._close_point_allowed(screenshot, shape.x, shape.y):
                         self.log(
                             f"{label}: candidato a X em ({shape.x},{shape.y}) "
                             "ignorado — faixa de eventos sem painel detectado."
@@ -244,6 +259,15 @@ class TaskContext:
         if template_names:
             match = self.find_ui(screenshot, template_names, near=near)
             if match:
+                mx, my = match.center
+                if key == ActionKind.CLOSE.value and not self._close_point_allowed(
+                    screenshot, mx, my
+                ):
+                    self.log(
+                        f"{label}: template de X em ({mx},{my}) ignorado — "
+                        "faixa de eventos sem painel detectado."
+                    )
+                    return False
                 return self.click_match(match, label)
         return False
 
@@ -560,9 +584,7 @@ class TaskContext:
             nm = neigh.mean(axis=(0, 1))
             light = float(nm.mean()) > 130
             # Faixa superior = barra de eventos/notificações (fundo escuro).
-            # Um X ali só é aceito com painel claro em volta ou painel detectado,
-            # senão o bot "fecha" um ícone de evento e abre a loja.
-            if cy < hud_limit and not (light or point_on_panel(shot, cx, cy)):
+            if cy < hud_limit and not self._close_point_allowed(shot, cx, cy):
                 continue
             score = len(pts) + (40 if light else 0)
             if best is None or score > best[0]:

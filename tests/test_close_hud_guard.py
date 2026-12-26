@@ -27,6 +27,7 @@ class _Stub:
         return self._overlay
 
     find_red_close_button = TaskContext.find_red_close_button
+    _close_point_allowed = TaskContext._close_point_allowed
 
 
 def _frame() -> np.ndarray:
@@ -72,3 +73,14 @@ def test_reunir_color_ignores_top_event_bar() -> None:
     shot2[420:450, 900:1100] = (120, 170, 235)
     hit2, _dbg2 = find_reunir_button_debug(shot2)
     assert hit2 is not None
+
+
+def test_close_point_allowed_guard() -> None:
+    """Faixa superior só libera clique de fechar com painel/fundo claro."""
+    stub = _Stub(_frame())
+    assert stub._close_point_allowed(_frame(), 640, 400) is True  # abaixo do HUD
+    assert stub._close_point_allowed(_frame(), 793, 94) is False  # HUD escuro
+
+    light = _frame()
+    light[60:140, 700:900] = (235, 228, 210)  # painel claro em volta do X
+    assert stub._close_point_allowed(light, 793, 94) is True
