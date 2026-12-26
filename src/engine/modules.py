@@ -85,8 +85,16 @@ MODULES: tuple[BotModule, ...] = (
     ),
     BotModule("scout", "Escoteiros", "scout", "map", False, "Envia escoteiros",
               "incompleto", "Templates scout/explore + marcar campo"),
-    BotModule("barbarians", "Bárbaros", "barbarians", "map", False, "Ataca bárbaros no mapa",
-              "parcial", "Template search_barbarian"),
+    BotModule(
+        "barbarians",
+        "Bárbaros",
+        "barbarians",
+        "map",
+        False,
+        "Ataca bárbaros no mapa — nível pelos botões −/+",
+        "parcial",
+        "Sem template (visão); template search_barbarian melhora a aba",
+    ),
 )
 
 MODULES_BY_ID: dict[str, BotModule] = {m.id: m for m in MODULES}

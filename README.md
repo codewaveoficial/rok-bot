@@ -130,6 +130,34 @@ Cada linha do console recebe um nível automático e um ícone:
 
 ---
 
+## Testar um módulo por vez (CLI)
+
+Cada módulo pode ser executado sozinho, com o checklist do que ele precisa antes
+de tocar na tela:
+
+```bash
+python -m src.cli --module gather          # pré-requisitos + 1 execução
+python -m src.cli --module train Farm_1    # em uma instância específica
+python -m src.cli --module upgrade         # mostra ✖ do que falta calibrar
+```
+
+Saída típica:
+
+```
+== Módulo upgrade (Sobe prédios) ==
+Pré-requisitos:
+  ✖ Prefeitura marcada — Marque a Prefeitura na aba Construções.
+
+BLOQUEADO — corrija os itens ✖ acima e rode de novo.
+```
+
+- `✔` pronto · `⚠` funciona, mas fica menos confiável · `✖` impede o módulo de rodar.
+- Módulos sem template: `popups`, `city_collect`, `alliance`, `barbarians`, `gather`.
+- Módulos que precisam de calibração/template: `train`, `upgrade`, `research`, `heal`,
+  `scout`, `vip_tavern` (o comando diz exatamente o que falta).
+- No bot rodando, o console mostra o mesmo motivo quando um módulo fica parado:
+  `… Pesquisa (Academia): Template research: Capture o botão PESQUISAR…`
+
 ## Teste módulo a módulo
 
 Cada módulo tem uma issue com checklist de aceite (label `modulo`). Teste um por vez

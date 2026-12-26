@@ -63,6 +63,7 @@ class InstanceWorker(threading.Thread):
         self.city_zoom_on: bool | None = None
         self.switch_task = SwitchCharacterTask()
         self._idle_announced = False
+        self._blocked_logged: dict[str, str] = {}
 
     def log(self, message: str) -> None:
         self.log_fn(self.instance.name, message)
@@ -139,6 +140,29 @@ class InstanceWorker(threading.Thread):
             ctx.city_view_ready = True
         return ok
 
+    def _log_task_blocked(self, task, ctx: TaskContext) -> None:
+        """Diz POR QUE o módulo não rodou (uma vez por motivo, sem spam)."""
+        reason = "condição ainda não pronta"
+        try:
+            from src.engine.module_requirements import blocking, module_requirements
+
+            matcher = getattr(ctx, "matcher", None)
+            reqs = module_requirements(
+                task.name,
+                config=self.config,
+                instance_cfg=ctx.instance_cfg,
+                has_template=matcher.has_template if matcher is not None else (lambda _n: False),
+            )
+            blockers = blocking(reqs)
+            if blockers:
+                reason = f"{blockers[0].label}: {blockers[0].detail}"
+        except Exception:
+            pass
+        if self._blocked_logged.get(task.name) == reason:
+            return
+        self._blocked_logged[task.name] = reason
+        self.log(f"… {task.title}: {reason}")
+
     def _run_tasks(self, tasks, ctx: TaskContext) -> tuple[bool, bool]:
         """Retorna (acted_any, city_acted) — city_acted ignora captcha/popups."""
         acted = False
@@ -152,8 +176,7 @@ class InstanceWorker(threading.Thread):
                     continue
                 shot = ctx.shot(refresh=True)
                 if not task.can_run(shot, ctx):
-                    if task.name in {"train", "gather", "upgrade"}:
-                        self.log(f"… {task.title}: condição ainda não pronta")
+                    self._log_task_blocked(task, ctx)
                     continue
                 self.log(f"→ {task.title}")
                 did = bool(task.run(shot, ctx))

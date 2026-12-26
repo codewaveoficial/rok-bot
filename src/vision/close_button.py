@@ -238,6 +238,8 @@ def point_on_panel(shot: np.ndarray, x: int, y: int, *, margin: int = 90) -> boo
     h, w = shot.shape[:2]
     if pw < w * 0.25 or ph < h * 0.18:
         return False  # retângulo pequeno demais: não é um modal
+    if pw >= w * 0.96 and ph >= h * 0.96:
+        return False  # "painel" do tamanho da tela = mapa, não modal
     if not (px - margin <= x <= px + pw + margin):
         return False
     # X fica no topo do painel (com folga para painéis com cabeçalho alto)

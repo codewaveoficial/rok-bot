@@ -65,6 +65,29 @@ class PopupTask(BaseTask):
             pass
         before = screenshot.copy()
         shot = screenshot
+        from src.vision.alliance_invite import find_invite_close, looks_like_alliance_invite
+
+        # Convite de aliança ([Tag] + JUNTE-SE À ALIANÇA / Exibir) atrapalha o
+        # fluxo do mapa: fecha pelo X próprio antes de qualquer outra coisa.
+        if looks_like_alliance_invite(shot):
+            invite_x = find_invite_close(shot)
+            if invite_x is not None:
+                ctx.log(
+                    f"Convite de aliança aberto — fechando em "
+                    f"({invite_x[0]},{invite_x[1]})."
+                )
+                ctx.tap_xy(
+                    invite_x[0],
+                    invite_x[1],
+                    "fechar convite de aliança",
+                    ignore_hud_guard=True,
+                )
+                ctx.wait(0.5)
+                shot = ctx.shot(refresh=True)
+                if not looks_like_alliance_invite(shot):
+                    ctx.log("Convite de aliança fechado.")
+                    return True
+
         # Só fecha com X / template close — nunca confirm por cor (vira Aprimorar)
         if ctx.click_auto(shot, ActionKind.CLOSE, "fechar", template_names=["close"]):
             ctx.wait(0.3)

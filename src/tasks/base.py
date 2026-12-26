@@ -15,8 +15,13 @@ from src.adb.device import AdbDevice
 from src.vision import auto as vision_auto
 from src.vision.auto import ActionKind, AutoHit
 from src.vision.buildings import auto_locate_buildings
+from src.vision.alliance_invite import (
+    find_invite_close,
+    looks_like_alliance_invite,
+)
 from src.vision.close_button import (
     find_close_button,
+    find_close_buttons,
     looks_like_promo_panel,
     point_on_panel,
 )
@@ -210,7 +215,7 @@ class TaskContext:
         borda de um painel claro/colored.
         """
         h, w = shot.shape[:2]
-        if y >= h * 0.18:
+        if y >= h * 0.15:
             return True
         if point_on_panel(shot, x, y):
             return True
@@ -242,20 +247,21 @@ class TaskContext:
                 return self.tap_xy(red[0], red[1], f"{label} [color]")
             # X cinza/branco/dourado (popups de evento/loja) — por forma, sem template.
             if self._looks_like_overlay(screenshot):
-                shape = find_close_button(screenshot)
-                if shape is not None:
+                # Testa os candidatos do melhor para o pior: o 1º pode ser um
+                # ícone da barra de eventos e o X de verdade vir depois.
+                for shape in find_close_buttons(screenshot):
                     if not self._close_point_allowed(screenshot, shape.x, shape.y):
                         self.log(
                             f"{label}: candidato a X em ({shape.x},{shape.y}) "
                             "ignorado — faixa de eventos sem painel detectado."
                         )
-                    else:
-                        return self.tap_xy(
-                            shape.x,
-                            shape.y,
-                            f"{label} [forma {shape.color} {shape.score:.2f}]",
-                            ignore_hud_guard=True,
-                        )
+                        continue
+                    return self.tap_xy(
+                        shape.x,
+                        shape.y,
+                        f"{label} [forma {shape.color} {shape.score:.2f}]",
+                        ignore_hud_guard=True,
+                    )
         if template_names:
             match = self.find_ui(screenshot, template_names, near=near)
             if match:
@@ -561,7 +567,7 @@ class TaskContext:
         for x, y in zip(xs.tolist(), ys.tolist()):
             cells.setdefault((x // 10, y // 10), []).append((x, y))
         best = None
-        hud_limit = int(h * 0.18)
+        hud_limit = int(h * 0.15)
         for pts in cells.values():
             if len(pts) < 16:
                 continue
@@ -647,6 +653,7 @@ class TaskContext:
             ("blue_panel", self._looks_like_blue_panel),
             ("alliance_chat", self._looks_like_alliance_chat),
             ("parchment", self._looks_like_parchment_panel),
+            ("alliance_invite", looks_like_alliance_invite),
             ("promo", looks_like_promo_panel),
         )
         for name, check in checks:
@@ -920,6 +927,20 @@ class TaskContext:
             # NÃO usar confirm/claim por cor aqui: o detector de blob azul
             # clica Ir/Aprimorar do painel de upgrade e inicia obra sem querer.
             # Só templates reais de fechar / claim, ou X vermelho abaixo.
+            # Convite de aliança: tem X próprio (claro, acima à direita)
+            if looks_like_alliance_invite(shot):
+                invite_x = find_invite_close(shot)
+                if invite_x is not None:
+                    self.tap_xy(
+                        invite_x[0],
+                        invite_x[1],
+                        "fechar convite de aliança",
+                        ignore_hud_guard=True,
+                    )
+                    acted = True
+                    self.wait(0.4)
+                    continue
+
             if self.click_named(
                 shot, ["close"], "popup", allow_layout=False
             ):
