@@ -65,16 +65,38 @@ def diagnose_screenshot(
             lines.append("Tela: CARREGANDO")
         elif ctx.is_verification(screenshot)[0]:
             lines.append("Tela: VERIFICAÇÃO/CAPTCHA (o bot pausaria aqui)")
+        elif ctx.has_blocking_overlay(screenshot):
+            lines.append("Tela: overlay/modal aberto")
         elif ctx.is_in_city(screenshot):
             lines.append("Tela: CIDADE")
         elif ctx.is_on_map(screenshot):
             lines.append("Tela: MAPA")
-        elif ctx.has_blocking_overlay(screenshot):
-            lines.append("Tela: overlay/modal aberto")
         else:
             lines.append("Tela: indefinida (nem cidade nem mapa)")
     except Exception as exc:
         lines.append(f"Tela: não classificada ({exc})")
+
+    try:
+        from src.vision.close_button import find_close_button, looks_like_promo_panel
+
+        if looks_like_promo_panel(screenshot):
+            lines.append("Tela: popup de evento/loja (painel colorido, fundo escurecido)")
+        hit = find_close_button(screenshot)
+        if hit is not None:
+            lines.append(
+                f"X (forma): encontrado em ({hit.x},{hit.y}) — cor={hit.color} "
+                f"tamanho={hit.size}px score={hit.score:.2f}"
+            )
+        else:
+            lines.append("X (forma): não encontrado neste frame")
+        if matcher.has_template("close"):
+            usable = matcher.is_usable("close", allow_small=True)
+            lines.append(
+                "Template close: "
+                + ("utilizável" if usable else "RECUSADO pelo filtro (pequeno/sem contraste)")
+            )
+    except Exception as exc:
+        lines.append(f"X (forma): erro ao analisar ({exc})")
 
     found: list[str] = []
     missing: list[str] = []

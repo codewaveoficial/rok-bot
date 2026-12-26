@@ -54,7 +54,7 @@ os templates não batem.
 | **Coletas (mapa)** | ✅ Pronto | Lupa → recurso → nível → BUSCAR → marcha | Filas na aba Coletas + templates |
 | **Coleta na cidade** | ✅ Pronto | Bolhas de recurso por cor | — |
 | **Aliança (ajuda)** | ✅ Pronto | Badge de ajuda por cor | — |
-| **Pop-ups** | ✅ Pronto | Fecha X/confirma por layout e cor | — |
+| **Pop-ups** | ✅ Pronto | Fecha X por **forma** (cinza/branco/dourado/vermelho), cor ou template; reconhece popup de evento/loja | `close` opcional |
 | **Construções (Prefeitura)** | ⚠️ Parcial | Seta de nível + cadeia de "Ir" | Marcar Prefeitura (template `upgrade` opcional) |
 | **Hospital** | ⚠️ Parcial | Badge de feridos por cor | Melhor com `heal`/`hospital_wounded` |
 | **Missões** | ⚠️ Parcial | Badge vermelho lateral | Melhor com `quest`/`daily_quest` |
@@ -210,7 +210,8 @@ ruff check src tests main.py
 ```
 
 Os testes cobrem config, módulos, personagens, planner, matcher sintético,
-inventário de templates e detector de verificação — **sem emulador e sem Windows**.
+inventário de templates, detector de verificação e detector de X por forma —
+**sem emulador e sem Windows**.
 O CI roda os mesmos testes em Linux a cada push.
 
 ---
@@ -232,6 +233,7 @@ O CI roda os mesmos testes em Linux a cada push.
 | `adb.exe não encontrado` | LDPlayer em outra pasta | O bot tenta detectar sozinho; se falhar, ajuste `ldplayer_path`/`adb_path` |
 | `instância offline` | ADB desligado no emulador | Nas configurações do LDPlayer, ative **ADB debug** (conexão local); o bot agora espera até 2 min pelo boot |
 | Tela preta ao abrir o LDPlayer | Bloqueio de tela do Android/emulador | O bot detecta o frame preto e envia WAKEUP/MENU/swipe + `dismiss-keyguard`; se persistir, use **Acordar tela** na GUI ou desbloqueie manualmente |
+| Bot não fecha popup de evento/loja | X cinza/dourado fora da faixa do detector antigo | Agora o bot acha o X por **forma** e reconhece o painel de promoção; se ainda assim travar, veja `logs/popup_sem_x_*.png` e o **Teste seco** (linha `X (forma)`) |
 | Instância some da lista | `ldconsole` ainda inicializando | Clique **Atualizar status**; o bot também tenta `list2` e `list` e lê `vms/config` |
 | Porta ADB diferente | Instância customizada | Use `adb_serial_overrides` no `config.json` |
 | `Nenhuma instância LDPlayer` | Emulador fechado ou sem instância | Abra o LDPlayer 9 e crie uma instância |

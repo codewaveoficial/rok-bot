@@ -92,6 +92,11 @@ ROI_PRESETS: dict[str, Roi] = {
     "modal_close": Roi(0.58, 0.14, 0.86, 0.32),
 }
 
+# Glifos pequenos (X de fechar) passam por um filtro de qualidade mais brando
+# e usam limiar menor — o X costuma ser cinza sobre fundo escuro.
+SMALL_TEMPLATES: frozenset[str] = frozenset({"close"})
+SMALL_TEMPLATE_THRESHOLD: float = 0.70
+
 NAME_ROI: dict[str, str] = {
     "map_button": "hud_bl",
     "city_button": "hud_bl",
@@ -219,12 +224,18 @@ class Locator:
         threshold: float | None = None,
         limit: int = 8,
     ) -> list[MatchResult]:
-        if not self.matcher.is_usable(name):
+        allow_small = name in SMALL_TEMPLATES
+        if not self.matcher.is_usable(name, allow_small=allow_small):
             return []
-        template_bgr = self.matcher.load(name)
+        template_bgr = self.matcher.load(name, allow_small=allow_small)
         if template_bgr is None:
             return []
-        thr = float(threshold if threshold is not None else self.matcher.threshold)
+        if threshold is not None:
+            thr = float(threshold)
+        elif name in SMALL_TEMPLATES:
+            thr = float(SMALL_TEMPLATE_THRESHOLD)
+        else:
+            thr = float(self.matcher.threshold)
         if roi is None and name in NAME_ROI:
             roi = ROI_PRESETS.get(NAME_ROI[name])
         crop, ox, oy = self._crop_roi(screenshot_rgb, roi)
