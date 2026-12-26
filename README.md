@@ -100,6 +100,30 @@ No passo **Bot**:
 
 ---
 
+## Teste módulo a módulo
+
+Cada módulo tem uma issue com checklist de aceite (label `modulo`). Teste um por vez
+e marque o que funcionou; se falhar, comente no issue com print do jogo e do console.
+
+| Módulo | Issue |
+|---|---|
+| Pop-ups | [#6](https://github.com/codewaveoficial/rok-bot/issues/6) |
+| Hospital | [#7](https://github.com/codewaveoficial/rok-bot/issues/7) |
+| Coleta cidade | [#8](https://github.com/codewaveoficial/rok-bot/issues/8) |
+| Construções | [#9](https://github.com/codewaveoficial/rok-bot/issues/9) |
+| Pesquisa | [#10](https://github.com/codewaveoficial/rok-bot/issues/10) |
+| Treino | [#11](https://github.com/codewaveoficial/rok-bot/issues/11) |
+| Missões | [#12](https://github.com/codewaveoficial/rok-bot/issues/12) |
+| VIP / Taverna | [#13](https://github.com/codewaveoficial/rok-bot/issues/13) |
+| Aliança | [#14](https://github.com/codewaveoficial/rok-bot/issues/14) |
+| Coletas (mapa) | [#15](https://github.com/codewaveoficial/rok-bot/issues/15) |
+| Escoteiros | [#16](https://github.com/codewaveoficial/rok-bot/issues/16) |
+| Bárbaros | [#17](https://github.com/codewaveoficial/rok-bot/issues/17) |
+
+Checklist geral: [#18](https://github.com/codewaveoficial/rok-bot/issues/18).
+
+---
+
 ## Templates
 
 Os templates ficam em `src/assets/pt/` (jogo em português) ou `src/assets/en/`

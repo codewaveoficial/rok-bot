@@ -134,16 +134,29 @@ def stat_chip(
 
 def nav_item(
     parent, number: str, label: str, command: Callable[[], None]
-) -> tuple[ctk.CTkButton, ctk.CTkFrame]:
+) -> tuple[ctk.CTkButton, ctk.CTkFrame, ctk.CTkLabel]:
     """Item de navegação lateral com indicador de seleção."""
-    row = ctk.CTkFrame(parent, fg_color="transparent", height=46)
+    row = ctk.CTkFrame(parent, fg_color="transparent", height=48)
     row.pack(fill="x", pady=2)
     row.pack_propagate(False)
-    indicator = ctk.CTkFrame(row, width=3, height=22, corner_radius=2, fg_color="transparent")
-    indicator.pack(side="left", padx=(0, 8))
+    indicator = ctk.CTkFrame(row, width=3, height=24, corner_radius=2, fg_color="transparent")
+    indicator.pack(side="left", padx=(0, 10), pady=12)
+
+    badge = ctk.CTkLabel(
+        row,
+        text=number,
+        width=26,
+        height=26,
+        font=ctk.CTkFont(family=T.FONT_UI, size=12, weight="bold"),
+        text_color=T.MUTED,
+        fg_color=T.SURFACE_3,
+        corner_radius=13,
+    )
+    badge.pack(side="left", pady=11)
+
     btn = ctk.CTkButton(
         row,
-        text=f"{number}   {label}",
+        text=label,
         anchor="w",
         height=40,
         command=command,
@@ -153,5 +166,5 @@ def nav_item(
         font=ctk.CTkFont(family=T.FONT_UI, size=14, weight="bold"),
         corner_radius=T.RADIUS_BUTTON,
     )
-    btn.pack(side="left", fill="x", expand=True)
-    return btn, indicator
+    btn.pack(side="left", fill="x", expand=True, padx=(10, 0))
+    return btn, indicator, badge

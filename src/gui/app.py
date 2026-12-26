@@ -136,14 +136,16 @@ class BotApp(ctk.CTk):
         nav.pack(fill="x", padx=8)
         self.nav_buttons: list[ctk.CTkButton] = []
         self.nav_indicators: list[ctk.CTkFrame] = []
+        self.nav_badges: list[ctk.CTkLabel] = []
         for i, (num, label) in enumerate(
             (("1", "Instâncias"), ("2", "Jogo"), ("3", "Bot"))
         ):
-            btn, indicator = C.nav_item(
+            btn, indicator, badge = C.nav_item(
                 nav, num, label, lambda step=i: self._show_wizard_step(step)
             )
             self.nav_buttons.append(btn)
             self.nav_indicators.append(indicator)
+            self.nav_badges.append(badge)
 
         footer = ctk.CTkFrame(self.sidebar, fg_color="transparent")
         footer.pack(side="bottom", fill="x", padx=18, pady=16)
@@ -185,7 +187,17 @@ class BotApp(ctk.CTk):
         )
         self.step_subtitle.pack(side="left", padx=(12, 0), pady=(9, 0))
         self.status_pill = C.pill(topbar, "parado", T.BG, fg=T.DIM)
-        self.status_pill.pack(side="right")
+        self.status_pill.pack(side="right", padx=(10, 0))
+        self.step_progress = ctk.CTkProgressBar(
+            topbar,
+            width=130,
+            height=6,
+            corner_radius=3,
+            progress_color=T.GOLD,
+            fg_color=T.SURFACE_3,
+        )
+        self.step_progress.set(1 / 3)
+        self.step_progress.pack(side="right")
 
         self.warn_label = ctk.CTkLabel(
             main,
@@ -300,15 +312,20 @@ class BotApp(ctk.CTk):
 
         for i, btn in enumerate(self.nav_buttons):
             indicator = self.nav_indicators[i]
+            badge = self.nav_badges[i]
             if i == self.wizard_step:
                 btn.configure(text_color=T.TEXT, fg_color=T.SURFACE_3)
                 indicator.configure(fg_color=T.GOLD)
+                badge.configure(text_color="#1a1206", fg_color=T.GOLD)
             elif i < self.wizard_step:
                 btn.configure(text_color=T.GREEN, fg_color="transparent")
                 indicator.configure(fg_color=T.GREEN)
+                badge.configure(text_color=T.GREEN, fg_color=T.SURFACE_3)
             else:
                 btn.configure(text_color=T.MUTED, fg_color="transparent")
                 indicator.configure(fg_color="transparent")
+                badge.configure(text_color=T.MUTED, fg_color=T.SURFACE_3)
+        self.step_progress.set((self.wizard_step + 1) / 3.0)
 
         self.back_btn.configure(state="normal" if self.wizard_step > 0 else "disabled")
         if self.wizard_step >= 2:
@@ -381,18 +398,22 @@ class BotApp(ctk.CTk):
             text_color=T.TEXT,
         ).pack(anchor="w", pady=(0, 2))
 
-        # Checkboxes dinâmicos: qualquer módulo novo em MODULES aparece aqui.
-        from src.engine.modules import MODULES
+        # Cards dinâmicos: qualquer módulo novo em MODULES aparece aqui.
+        from src.engine.modules import MODULES, MODULE_STATUS_LABELS
 
         tasks_cfg = self.config_data.get("tasks") or {}
         self.module_vars: dict[str, ctk.BooleanVar] = {}
-        row = ctk.CTkFrame(modules, fg_color="transparent")
-        row.pack(fill="x")
-        per_row = 6
+        status_colors = {
+            "pronto": T.GREEN,
+            "parcial": T.AMBER,
+            "incompleto": T.RED,
+        }
+        row: ctk.CTkFrame | None = None
+        per_row = 3
         for idx, mod in enumerate(MODULES):
-            if idx and idx % per_row == 0:
+            if idx % per_row == 0:
                 row = ctk.CTkFrame(modules, fg_color="transparent")
-                row.pack(fill="x", pady=(6, 0))
+                row.pack(fill="x", pady=(0, 6))
             var = ctk.BooleanVar(value=bool(tasks_cfg.get(mod.task, False)))
             self.module_vars[mod.id] = var
             # Aliases usados pelo restante da GUI
@@ -402,20 +423,39 @@ class BotApp(ctk.CTk):
                 self.module_gather = var
             elif mod.id == "upgrade":
                 self.module_upgrade = var
+
+            card = ctk.CTkFrame(row, fg_color=T.SURFACE_3, corner_radius=12)
+            card.pack(side="left", fill="x", expand=True, padx=(0, 6))
+            top = ctk.CTkFrame(card, fg_color="transparent")
+            top.pack(fill="x", padx=8, pady=(8, 0))
             box = ctk.CTkCheckBox(
-                row,
+                top,
                 text=mod.title,
                 variable=var,
                 command=self._on_modules_changed,
-                width=130,
                 fg_color=T.GREEN,
                 hover_color=T.GREEN_DARK,
                 border_color=T.BORDER,
                 text_color=T.TEXT,
-                font=ctk.CTkFont(family=T.FONT_UI, size=13),
+                font=ctk.CTkFont(family=T.FONT_UI, size=13, weight="bold"),
                 corner_radius=6,
             )
-            box.pack(side="left", padx=(0, 8))
+            box.pack(side="left")
+            ctk.CTkLabel(
+                top,
+                text=MODULE_STATUS_LABELS.get(mod.status, ""),
+                text_color=status_colors.get(mod.status, T.MUTED),
+                font=ctk.CTkFont(family=T.FONT_UI, size=11, weight="bold"),
+            ).pack(side="right")
+            ctk.CTkLabel(
+                card,
+                text=mod.description,
+                text_color=T.MUTED,
+                font=ctk.CTkFont(family=T.FONT_UI, size=11),
+                wraplength=210,
+                justify="left",
+                anchor="w",
+            ).pack(anchor="w", padx=8, pady=(2, 8))
             if mod.id == "popups":
                 # Pop-ups é obrigatório: o worker sempre roda essa task.
                 var.set(True)

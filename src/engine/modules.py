@@ -8,6 +8,15 @@ from typing import Any, Literal
 Zone = Literal["always", "city", "map"]
 
 
+ModuleStatus = Literal["pronto", "parcial", "incompleto"]
+
+MODULE_STATUS_LABELS: dict[str, str] = {
+    "pronto": "✅ Pronto",
+    "parcial": "⚠️ Parcial",
+    "incompleto": "❌ Incompleto",
+}
+
+
 @dataclass(frozen=True)
 class BotModule:
     id: str
@@ -16,13 +25,26 @@ class BotModule:
     zone: Zone
     use_zoom: bool
     description: str = ""
+    status: ModuleStatus = "parcial"
+    prereq: str = ""
 
 
 # Ordem = prioridade no ciclo (sempre → cidade → mapa)
 MODULES: tuple[BotModule, ...] = (
-    BotModule("popups", "Pop-ups", "popups", "always", False, "Fecha avisos e captcha"),
-    BotModule("heal", "Hospital", "heal", "city", False),
-    BotModule("city_collect", "Coleta cidade", "city_collect", "city", False),
+    BotModule(
+        "popups",
+        "Pop-ups",
+        "popups",
+        "always",
+        False,
+        "Fecha avisos, promoções e pausa no captcha",
+        "pronto",
+        "Templates close/confirm ajudam; detector de X por forma",
+    ),
+    BotModule("heal", "Hospital", "heal", "city", False, "Cura tropas feridas", "parcial",
+              "Templates heal/hospital_wounded"),
+    BotModule("city_collect", "Coleta cidade", "city_collect", "city", False,
+              "Coleta bolhas de recurso na cidade", "pronto", "Nenhum"),
     BotModule(
         "upgrade",
         "Construções",
@@ -30,8 +52,11 @@ MODULES: tuple[BotModule, ...] = (
         "city",
         True,
         "Sobe prédios — marca e roda COM zoom",
+        "parcial",
+        "Marcar Prefeitura; template upgrade opcional",
     ),
-    BotModule("research", "Pesquisa", "research", "city", True),
+    BotModule("research", "Pesquisa", "research", "city", True, "Pesquisa na Academia",
+              "parcial", "Marcar Academia; template research"),
     BotModule(
         "train",
         "Treino",
@@ -39,10 +64,15 @@ MODULES: tuple[BotModule, ...] = (
         "city",
         False,
         "Treina tropas — marca e roda SEM zoom",
+        "pronto",
+        "Marcar os 4 campos + lugar vazio",
     ),
-    BotModule("quests", "Missões", "quests", "city", False),
-    BotModule("vip_tavern", "VIP / Taverna", "vip_tavern", "city", False),
-    BotModule("alliance", "Aliança", "alliance", "city", False),
+    BotModule("quests", "Missões", "quests", "city", False, "Coleta recompensas de missões",
+              "parcial", "Templates quest/daily_quest"),
+    BotModule("vip_tavern", "VIP / Taverna", "vip_tavern", "city", False,
+              "Baú do VIP e taverna", "parcial", "Templates vip_chest/tavern_*"),
+    BotModule("alliance", "Aliança", "alliance", "city", False, "Ajuda de aliança",
+              "pronto", "Nenhum"),
     BotModule(
         "gather",
         "Coletas",
@@ -50,9 +80,13 @@ MODULES: tuple[BotModule, ...] = (
         "map",
         False,
         "Coleta no mapa — sem zoom de cidade",
+        "pronto",
+        "Filas na aba Coletas + templates de busca",
     ),
-    BotModule("scout", "Escoteiros", "scout", "map", False),
-    BotModule("barbarians", "Bárbaros", "barbarians", "map", False),
+    BotModule("scout", "Escoteiros", "scout", "map", False, "Envia escoteiros",
+              "incompleto", "Templates scout/explore + marcar campo"),
+    BotModule("barbarians", "Bárbaros", "barbarians", "map", False, "Ataca bárbaros no mapa",
+              "parcial", "Template search_barbarian"),
 )
 
 MODULES_BY_ID: dict[str, BotModule] = {m.id: m for m in MODULES}
