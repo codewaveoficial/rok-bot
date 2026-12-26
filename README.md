@@ -11,9 +11,17 @@ verificação, a instância pausa até você resolver.
 ## Início rápido (primeira vez)
 
 ```bat
+iniciar.bat          :: instala dependências (1ª vez) + diagnóstico + abre a GUI
+```
+
+Ou passo a passo:
+
+```bat
 install.bat          :: instala as dependências
 python main.py       :: abre a GUI
 ```
+
+Atalhos: `diagnostico.bat`, `teste-seco.bat`, `listar-instancias.bat`.
 
 Antes de tudo, rode o diagnóstico — ele diz exatamente o que está faltando:
 
