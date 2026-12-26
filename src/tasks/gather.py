@@ -14,6 +14,7 @@ import numpy as np
 
 from src.tasks.base import BaseTask, TaskContext
 from src.vision.gather_ui import (
+    levels_to_try,
     GATHER_BUTTON,
     GATHER_RESOURCE_LABELS,
     GATHER_RESOURCES,
@@ -46,8 +47,8 @@ class GatherTask(BaseTask):
     templates = []
     use_layout_fallback = False
 
-    # Cliques extras de − além do necessário (garante chegar no mínimo)
-    _MINUS_SAFETY = 8
+    # Cliques de − para garantir o nível mínimo (o jogo vai até o nível 12)
+    _MINUS_SAFETY = 12
 
     def can_run(self, screenshot: np.ndarray, ctx: TaskContext) -> bool:
         if ctx.is_loading_screen(screenshot):
@@ -77,29 +78,45 @@ class GatherTask(BaseTask):
             resource = str(queue.get("resource", "food")).lower()
             if resource not in GATHER_RESOURCES:
                 resource = "food"
-            target = max(1, min(8, int(queue.get("level", 1))))
+            target = max(1, min(12, int(queue.get("level", 1))))
             label = GATHER_RESOURCE_LABELS.get(resource, resource)
             ctx.log(f"Fila {idx}/{len(queues)}: {label} nível {target}")
 
-            if not self._open_search(ctx):
-                ctx.log(f"Fila {idx}: falha ao abrir a lupa.")
-                continue
-            if not self._select_resource(ctx, resource):
-                ctx.log(f"Fila {idx}: não selecionei o recurso {label}.")
-                continue
-            if not self._set_level_from_one(ctx, target):
-                ctx.log(f"Fila {idx}: falha ao ajustar nível para {target}.")
-                continue
-            result = self._search_and_march(
-                ctx, queue_no=idx, label=label, level=target
-            )
-            if result == "sent":
-                sent += 1
-            elif result == "no_troops":
-                ctx.log(
-                    f"Fila {idx}: sem tropas/marchas livres — cancelando filas restantes."
+            # Se não achar campo no nível pedido, tenta os níveis abaixo até o 1.
+            cancel_rest = False
+            for level in levels_to_try(target):
+                if ctx.aborted():
+                    break
+                if not self._open_search(ctx):
+                    ctx.log(f"Fila {idx}: falha ao abrir a lupa.")
+                    break
+                if not self._select_resource(ctx, resource):
+                    ctx.log(f"Fila {idx}: não selecionei o recurso {label}.")
+                    break
+                if not self._set_level_from_one(ctx, level):
+                    ctx.log(f"Fila {idx}: falha ao ajustar nível para {level}.")
+                    break
+                result = self._search_and_march(
+                    ctx, queue_no=idx, label=label, level=level
                 )
-                self._cancel_march_ui(ctx)
+                if result == "sent":
+                    sent += 1
+                    break
+                if result == "no_troops":
+                    ctx.log(
+                        f"Fila {idx}: sem tropas/marchas livres — cancelando filas restantes."
+                    )
+                    self._cancel_march_ui(ctx)
+                    cancel_rest = True
+                    break
+                if result == "not_found" and level > 1:
+                    ctx.log(
+                        f"Fila {idx}: nenhum campo de {label} nv.{level} — "
+                        f"tentando nv.{level - 1}."
+                    )
+                    continue
+                break
+            if cancel_rest:
                 break
             ctx.wait(0.5)
 
@@ -141,7 +158,7 @@ class GatherTask(BaseTask):
             ctx.tap_xy(lupa[0], lupa[1], "lupa")
         else:
             w, h = ctx.size(shot)
-            lx, ly = int(w * 0.055), int(h * 0.80)
+            lx, ly = int(w * 0.045), int(h * 0.72)
             ctx.log(f"Coleta: lupa [layout] em ({lx},{ly}).")
             ctx.tap_xy(lx, ly, "lupa [layout]")
         ctx.wait(1.05)
@@ -204,7 +221,7 @@ class GatherTask(BaseTask):
             "search_lupa",
             threshold=0.68,
             allow_small=True,
-            near=(int(shot.shape[1] * 0.06), int(shot.shape[0] * 0.80)),
+            near=(int(shot.shape[1] * 0.045), int(shot.shape[0] * 0.72)),
             search_radius=160,
         )
         if m2 is not None:
@@ -214,7 +231,7 @@ class GatherTask(BaseTask):
     def _resource_bar_visible(self, ctx: TaskContext, shot: np.ndarray) -> bool:
         from src.vision.locator import Roi
 
-        bar = Roi(0.10, 0.84, 0.90, 0.99)
+        bar = Roi(0.06, 0.74, 0.94, 0.99)
         for names in SEARCH_RESOURCE_TEMPLATES.values():
             if ctx.find_ui(shot, list(names), roi=bar) is not None:
                 return True
@@ -230,7 +247,7 @@ class GatherTask(BaseTask):
         if names:
             from src.vision.locator import Roi
 
-            hit = ctx.find_ui(shot, names, roi=Roi(0.10, 0.84, 0.90, 0.99))
+            hit = ctx.find_ui(shot, names, roi=Roi(0.06, 0.74, 0.94, 0.99))
             if hit is not None:
                 ctx.tap_xy(int(hit.center[0]), int(hit.center[1]), f"recurso {label}")
                 ctx.wait(0.45)
@@ -366,7 +383,7 @@ class GatherTask(BaseTask):
 
     def _set_level_from_one(self, ctx: TaskContext, target: int) -> bool:
         """Clica − até o mínimo (nível 1), depois + até o nível da GUI."""
-        target = max(1, min(8, int(target)))
+        target = max(1, min(12, int(target)))
         found = self._level_buttons(ctx)
         if found is None:
             ctx.log("Coleta: não achei botões − / +.")
@@ -514,7 +531,7 @@ class GatherTask(BaseTask):
     ) -> str:
         """Após nível OK: BUSCAR → nó → Reunir → Novas tropas → Marchar.
 
-        Retorna: "sent" | "no_troops" | "fail"
+        Retorna: "sent" | "no_troops" | "not_found" | "fail"
         """
         # Re-lê −/+ frescos para ancorar o BUSCAR (mais estável que layout 0.50/0.66)
         pair = self._level_buttons(ctx)
@@ -565,13 +582,21 @@ class GatherTask(BaseTask):
             reunir, source = self._open_node_and_find_reunir(ctx, w=w, h=h)
 
         if reunir is None:
-            reunir = (int(w * GATHER_BUTTON[0]), int(h * GATHER_BUTTON[1]))
-            source = "layout"
-            ctx.log(
-                f"Coleta: REUNIR fallback layout ({reunir[0]},{reunir[1]}) "
-                f"— template/cor falharam (ver logs/reunir_debug_*.png)."
-            )
-            self._save_reunir_debug(ctx, None, note="fallback_layout")
+            if ctx.config.get("gather_layout_fallback"):
+                reunir = (int(w * GATHER_BUTTON[0]), int(h * GATHER_BUTTON[1]))
+                source = "layout"
+                ctx.log(
+                    f"Coleta: REUNIR fallback layout ({reunir[0]},{reunir[1]}) "
+                    f"— template/cor falharam (ver logs/reunir_debug_*.png)."
+                )
+                self._save_reunir_debug(ctx, None, note="fallback_layout")
+            else:
+                # Sem nó na tela = não havia campo desse recurso neste nível.
+                ctx.log(
+                    f"Fila {queue_no}: nenhum campo de {label} nível {level} no mapa."
+                )
+                self._save_reunir_debug(ctx, None, note="nao_encontrado")
+                return "not_found"
         else:
             ctx.log(
                 f"Coleta: REUNIR via {source} em ({reunir[0]},{reunir[1]})."

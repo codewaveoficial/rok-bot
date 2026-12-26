@@ -1,25 +1,27 @@
-"""Paleta e tipografia da GUI (LDPlayer / RoK)."""
+"""Paleta e tipografia da GUI — visual de aplicativo profissional (dark)."""
 
-# Fundo e superfícies — slate militar (sem roxo / cream)
-BG = "#0c1117"
-SURFACE = "#151c25"
-SURFACE_2 = "#1c2633"
-SURFACE_3 = "#243041"
-BORDER = "#2e3c4f"
+# Fundo e superfícies
+BG = "#0a0e14"
+SURFACE = "#101720"
+SURFACE_2 = "#151d27"
+SURFACE_3 = "#1c2632"
+SURFACE_HOVER = "#223040"
+BORDER = "#243140"
+BORDER_SOFT = "#1a2430"
 
-TEXT = "#e9eef5"
-MUTED = "#8fa0b3"
-DIM = "#5d6d80"
+TEXT = "#eef3f9"
+MUTED = "#94a3b8"
+DIM = "#5b6b7d"
 
-# Acentos: ouro + verde floresta (RoK)
-GOLD = "#d4a84b"
-GOLD_DIM = "#9a7a35"
-GREEN = "#3f9d78"
-GREEN_DARK = "#2a6b52"
-RED = "#c45c5c"
-RED_DARK = "#8b3a3a"
-BLUE = "#4a8fb8"
-AMBER = "#e0b35a"
+# Acentos: ouro (RoK) + esmeralda (ações) + azul (informação)
+GOLD = "#e2b34c"
+GOLD_DIM = "#a67c2a"
+GREEN = "#34d399"
+GREEN_DARK = "#0e9f6e"
+RED = "#f87171"
+RED_DARK = "#b91c1c"
+BLUE = "#60a5fa"
+AMBER = "#fbbf24"
 
 FONT_UI = "Segoe UI"
 FONT_MONO = "Cascadia Mono"
@@ -27,3 +29,9 @@ FONT_MONO = "Cascadia Mono"
 STEP_IDLE = DIM
 STEP_DONE = GREEN
 STEP_ACTIVE = GOLD
+
+# Tokens de layout
+RADIUS_CARD = 16
+RADIUS_BUTTON = 10
+RADIUS_PILL = 999
+PAD = 16

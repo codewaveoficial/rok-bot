@@ -1,18 +1,21 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 import random
 import threading
 import time
 
+import cv2
 import numpy as np
 
 from src.adb.device import AdbDevice
 from src.vision import auto as vision_auto
 from src.vision.auto import ActionKind, AutoHit
 from src.vision.buildings import auto_locate_buildings
+from src.vision.close_button import find_close_button, looks_like_promo_panel
 from src.vision.layout import LAYOUT_1280x720
 from src.vision.locator import NO_LAYOUT_NAMES, Locator, Roi
 from src.vision.matcher import MatchResult, TemplateMatcher
@@ -44,6 +47,7 @@ class TaskContext:
     _view_hint: str = ""
     _zoom_applied: bool = False
     _verification: VerificationDetector | None = None
+    _debug_last: dict[str, float] = field(default_factory=dict)
 
     @property
     def locator(self) -> Locator:
@@ -213,6 +217,16 @@ class TaskContext:
             red = self.find_red_close_button(screenshot)
             if red is not None:
                 return self.tap_xy(red[0], red[1], f"{label} [color]")
+            # X cinza/branco/dourado (popups de evento/loja) — por forma, sem template.
+            if self._looks_like_overlay(screenshot):
+                shape = find_close_button(screenshot)
+                if shape is not None:
+                    return self.tap_xy(
+                        shape.x,
+                        shape.y,
+                        f"{label} [forma {shape.color} {shape.score:.2f}]",
+                        ignore_hud_guard=True,
+                    )
         if template_names:
             match = self.find_ui(screenshot, template_names, near=near)
             if match:
@@ -590,6 +604,7 @@ class TaskContext:
             or self._looks_like_blue_panel(shot)
             or self._looks_like_alliance_chat(shot)
             or self._looks_like_parchment_panel(shot)
+            or looks_like_promo_panel(shot)
         )
 
     def _looks_like_modal(self, shot: np.ndarray) -> bool:
@@ -628,11 +643,17 @@ class TaskContext:
         g = bar[:, :, 1].astype(np.int16)
         b = bar[:, :, 2].astype(np.int16)
         # faixa azul da barra de progresso
-        blue_frac = float(((b > 140) & (b > r + 30) & (b > g + 10)).mean())
+        blue = (b > 140) & (b > r + 30) & (b > g + 10)
+        blue_frac = float(blue.mean())
         # splash costuma ter centro bem iluminado e sem HUD de recursos tipico
         top_right = shot[int(h * 0.02) : int(h * 0.10), int(w * 0.55) : int(w * 0.95)]
         # na cidade ha icones de recurso; no loading o topo-direita e mais uniforme/escuro ou tip
         if blue_frac > 0.12:
+            # A barra de loading é uma FAIXA FINA horizontal. Um popup roxo/azul
+            # grande (evento/loja) também tem azul, mas preenche a região inteira.
+            band_rows = float((blue.mean(axis=1) > 0.5).mean())
+            if band_rows > 0.45:
+                return False
             # confirma: sem globo/mapa azul no canto inferior-esquerdo
             corner = shot[int(h * 0.86) : int(h * 0.98), int(w * 0.02) : int(w * 0.12)]
             if corner.size == 0:
@@ -868,6 +889,18 @@ class TaskContext:
                     acted = True
                     self.wait(0.4)
                     continue
+                # X por forma (cinza/branco/dourado/vermelho) — popups de evento/loja
+                shape = find_close_button(shot)
+                if shape is not None:
+                    self.tap_xy(
+                        shape.x,
+                        shape.y,
+                        f"X (forma {shape.color}, {shape.score:.2f})",
+                        ignore_hud_guard=True,
+                    )
+                    acted = True
+                    self.wait(0.45)
+                    continue
                 # Fallback seguro: X de modal (abaixo da barra de recursos/gemas)
                 nx, ny, label = CLOSE_POINTS[i % len(CLOSE_POINTS)]
                 if ny < 0.14 or (ny < 0.16 and nx > 0.70):
@@ -884,7 +917,35 @@ class TaskContext:
             # Estado desconhecido sem overlay: para (evita abrir pacotes)
             self.log("UI desconhecida sem overlay — nao forco clique.")
             break
+        if not acted:
+            try:
+                if self._looks_like_overlay(shot):
+                    self.log(
+                        "Popup detectado mas nenhum X encontrado — salvando frame "
+                        "em logs/ para análise."
+                    )
+                    self.save_debug_frame(shot, "popup_sem_x")
+            except Exception:
+                pass
         return acted
+
+    def save_debug_frame(
+        self, shot: np.ndarray, label: str, *, min_interval_s: float = 60.0
+    ) -> str | None:
+        """Salva o frame em logs/ (com intervalo mínimo por rótulo) para depuração."""
+        now = time.time()
+        if now - self._debug_last.get(label, 0.0) < min_interval_s:
+            return None
+        self._debug_last[label] = now
+        try:
+            path = Path("logs") / f"{label}_{time.strftime('%Y%m%d_%H%M%S')}.png"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(str(path), cv2.cvtColor(shot, cv2.COLOR_RGB2BGR))
+            self.log(f"Frame de debug salvo: {path}")
+            return str(path)
+        except Exception as exc:
+            self.log(f"Falha ao salvar frame de debug: {exc}")
+            return None
 
     def go_city(self) -> bool:
         shot = self.shot(refresh=True)

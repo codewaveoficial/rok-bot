@@ -40,3 +40,12 @@ def test_sync_modules_from_tasks() -> None:
 def test_all_modules_have_unique_ids() -> None:
     ids = [m.id for m in MODULES]
     assert len(ids) == len(set(ids))
+
+
+def test_all_modules_have_valid_status() -> None:
+    from src.engine.modules import MODULES, MODULE_STATUS_LABELS
+
+    assert MODULES
+    for mod in MODULES:
+        assert mod.status in MODULE_STATUS_LABELS, mod.id
+        assert mod.prereq, mod.id

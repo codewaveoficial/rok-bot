@@ -51,10 +51,10 @@ os templates não batem.
 | Módulo | Status | Como funciona | Pré-requisito |
 |--------|--------|---------------|---------------|
 | **Treino** | ✅ Pronto | Templates + pontos marcados; seleciona tier T1–T5 | Marcar 4 campos na aba Treino |
-| **Coletas (mapa)** | ✅ Pronto | Lupa → recurso → nível → BUSCAR → marcha | Filas na aba Coletas + templates |
+| **Coletas (mapa)** | ✅ Pronto | Cidade → mapa → lupa → recurso → zera o nível e sobe até o escolhido → BUSCAR → marcha; se não houver campo no nível, tenta os níveis abaixo | Filas na aba Coletas + templates |
 | **Coleta na cidade** | ✅ Pronto | Bolhas de recurso por cor | — |
 | **Aliança (ajuda)** | ✅ Pronto | Badge de ajuda por cor | — |
-| **Pop-ups** | ✅ Pronto | Fecha X/confirma por layout e cor | — |
+| **Pop-ups** | ✅ Pronto | Fecha X por **forma** (cinza/branco/dourado/vermelho), cor ou template; reconhece popup de evento/loja | `close` opcional |
 | **Construções (Prefeitura)** | ⚠️ Parcial | Seta de nível + cadeia de "Ir" | Marcar Prefeitura (template `upgrade` opcional) |
 | **Hospital** | ⚠️ Parcial | Badge de feridos por cor | Melhor com `heal`/`hospital_wounded` |
 | **Missões** | ⚠️ Parcial | Badge vermelho lateral | Melhor com `quest`/`daily_quest` |
@@ -72,7 +72,8 @@ sem campo marcado) e avisa no console.
 
 ## Interface
 
-Assistente em 3 passos: **Instâncias → Jogo → Bot**.
+Visual de aplicativo moderno (tema escuro, sidebar de navegação, cartões e
+console ao vivo). Assistente em 3 passos: **Instâncias → Jogo → Bot**.
 
 No passo **Bot**:
 
@@ -83,7 +84,30 @@ No passo **Bot**:
   - **Construções** — marcar Prefeitura, Academia, Hospital, Taverna, Campo de escoteiros etc.
   - **Coletas** — filas de coleta (recurso + nível)
   - **Configuração** — Testar ADB, Ajustar 1280×720, Capturar template, Diagnóstico, Teste seco, Acordar tela
-- **Console ao vivo**: cada tap, status e erro
+- **Pronto para rodar**: painel que valida os pré-requisitos dos módulos ativos
+  (farm selecionada, campos de treino, filas de coleta, templates…) com ✔/⚠/✖.
+  O botão **Verificar** escreve as pendências no console.
+- **Console ao vivo**: cada tap, status e erro — com nível, cor e filtro (veja abaixo)
+
+### Console e diagnóstico de falhas
+
+Cada linha do console recebe um nível automático e um ícone:
+
+| Ícone | Nível | Cor | Exemplo |
+| --- | --- | --- | --- |
+| ✖ | erro | vermelho com fundo | `Falha ao conectar no ADB` |
+| ⚠ | aviso | âmbar com fundo | `Ainda aguardando a tela carregar` |
+| ✔ | ok | verde | `Conexão online` |
+| • | info | azul | `tap 120,340` |
+| ★ | destaque | dourado | `Bot iniciado — tarefas: popups, treino` |
+
+- **Filtro** `Tudo / Erros / Avisos` mostra só o que interessa quando algo quebra.
+- **Busca** por texto filtra por farm, módulo ou mensagem (ex.: `Farm_1`).
+- **Contadores** no cabeçalho (`✖ 2 erro(s) · ⚠ 1 aviso(s)`) e pill de alerta na barra
+  superior assim que aparece a primeira falha.
+- **Exportar** grava todas as linhas em `logs/console_export_<data>.txt`.
+- No disco: `logs/console.log` (tudo) e `logs/errors.log` (só erro/aviso) — mande
+  esse arquivo junto com um print quando for reportar um problema.
 
 ### Fluxo recomendado
 
@@ -92,8 +116,34 @@ No passo **Bot**:
 3. Abra a GUI e selecione a farm
 4. Aba **Treino**: marque os 4 campos e um lugar vazio
 5. Aba **Construções**: marque a Prefeitura (e Academia/Hospital/Taverna se for usar)
-6. Aba **Coletas**: crie as filas
+6. Aba **Coletas**: crie as filas (recurso + nível de 1 a 12). O bot zera o nível
+   antes de subir até o escolhido e, se não houver campo naquele nível, tenta os
+   níveis abaixo até o 1.
 7. Marque os módulos desejados e clique em **Iniciar**
+
+---
+
+## Teste módulo a módulo
+
+Cada módulo tem uma issue com checklist de aceite (label `modulo`). Teste um por vez
+e marque o que funcionou; se falhar, comente no issue com print do jogo e do console.
+
+| Módulo | Issue |
+|---|---|
+| Pop-ups | [#6](https://github.com/codewaveoficial/rok-bot/issues/6) |
+| Hospital | [#7](https://github.com/codewaveoficial/rok-bot/issues/7) |
+| Coleta cidade | [#8](https://github.com/codewaveoficial/rok-bot/issues/8) |
+| Construções | [#9](https://github.com/codewaveoficial/rok-bot/issues/9) |
+| Pesquisa | [#10](https://github.com/codewaveoficial/rok-bot/issues/10) |
+| Treino | [#11](https://github.com/codewaveoficial/rok-bot/issues/11) |
+| Missões | [#12](https://github.com/codewaveoficial/rok-bot/issues/12) |
+| VIP / Taverna | [#13](https://github.com/codewaveoficial/rok-bot/issues/13) |
+| Aliança | [#14](https://github.com/codewaveoficial/rok-bot/issues/14) |
+| Coletas (mapa) | [#15](https://github.com/codewaveoficial/rok-bot/issues/15) |
+| Escoteiros | [#16](https://github.com/codewaveoficial/rok-bot/issues/16) |
+| Bárbaros | [#17](https://github.com/codewaveoficial/rok-bot/issues/17) |
+
+Checklist geral: [#18](https://github.com/codewaveoficial/rok-bot/issues/18).
 
 ---
 
@@ -210,7 +260,8 @@ ruff check src tests main.py
 ```
 
 Os testes cobrem config, módulos, personagens, planner, matcher sintético,
-inventário de templates e detector de verificação — **sem emulador e sem Windows**.
+inventário de templates, detector de verificação e detector de X por forma —
+**sem emulador e sem Windows**.
 O CI roda os mesmos testes em Linux a cada push.
 
 ---
@@ -232,6 +283,7 @@ O CI roda os mesmos testes em Linux a cada push.
 | `adb.exe não encontrado` | LDPlayer em outra pasta | O bot tenta detectar sozinho; se falhar, ajuste `ldplayer_path`/`adb_path` |
 | `instância offline` | ADB desligado no emulador | Nas configurações do LDPlayer, ative **ADB debug** (conexão local); o bot agora espera até 2 min pelo boot |
 | Tela preta ao abrir o LDPlayer | Bloqueio de tela do Android/emulador | O bot detecta o frame preto e envia WAKEUP/MENU/swipe + `dismiss-keyguard`; se persistir, use **Acordar tela** na GUI ou desbloqueie manualmente |
+| Bot não fecha popup de evento/loja | X cinza/dourado fora da faixa do detector antigo | Agora o bot acha o X por **forma** e reconhece o painel de promoção; se ainda assim travar, veja `logs/popup_sem_x_*.png` e o **Teste seco** (linha `X (forma)`) |
 | Instância some da lista | `ldconsole` ainda inicializando | Clique **Atualizar status**; o bot também tenta `list2` e `list` e lê `vms/config` |
 | Porta ADB diferente | Instância customizada | Use `adb_serial_overrides` no `config.json` |
 | `Nenhuma instância LDPlayer` | Emulador fechado ou sem instância | Abra o LDPlayer 9 e crie uma instância |

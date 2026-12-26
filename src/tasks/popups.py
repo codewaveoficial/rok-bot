@@ -77,6 +77,8 @@ class PopupTask(BaseTask):
             return False
         after = ctx.shot(refresh=True)
         if ctx._looks_like_modal(after):
+            ctx.log("Popup continua aberto após tentar fechar — frame salvo em logs/.")
+            ctx.save_debug_frame(after, "popup_persistiu")
             return True
         diff = float(np.mean(np.abs(after.astype(np.int16) - before.astype(np.int16))))
         return diff > 5.0

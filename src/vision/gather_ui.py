@@ -15,15 +15,15 @@ GATHER_RESOURCE_LABELS = {
 
 # Ícones na barra inferior do Search (após abrir a lupa)
 # Ordem: Bárbaros | Comida | Madeira | Pedra | Ouro
-# Y ~0.93–0.95 no viewport BlueStacks 1220x686 (log: food em y≈648)
-SEARCH_BAR_Y = 0.935
+# Calibrado no LDPlayer 1280x720 (barra fica entre ~78% e ~93% da altura).
+SEARCH_BAR_Y = 0.86
 SEARCH_RESOURCE_ICONS: dict[str, tuple[float, float]] = {
-    "food": (0.34, SEARCH_BAR_Y),
-    "wood": (0.46, SEARCH_BAR_Y),
-    "stone": (0.58, SEARCH_BAR_Y),
-    "gold": (0.70, SEARCH_BAR_Y),
+    "food": (0.357, SEARCH_BAR_Y),
+    "wood": (0.515, SEARCH_BAR_Y),
+    "stone": (0.674, SEARCH_BAR_Y),
+    "gold": (0.820, SEARCH_BAR_Y),
 }
-SEARCH_BARBARIAN_ICON = (0.22, SEARCH_BAR_Y)
+SEARCH_BARBARIAN_ICON = (0.206, SEARCH_BAR_Y)
 # Templates opcionais (GUI Capturar) — estilo OSROKBOT
 SEARCH_RESOURCE_TEMPLATES: dict[str, tuple[str, ...]] = {
     "food": ("search_food",),
@@ -35,10 +35,11 @@ SEARCH_BUSCAR_TEMPLATES = ("search_buscar", "search_action", "confirm")
 GATHER_TEMPLATES = ("gather",)
 MARCH_TEMPLATES = ("march", "confirm")
 
-# Fallback layout: quadrados azuis − / + (âncora = centro do painel)
-SEARCH_LEVEL_MINUS = (0.37, 0.54)
-SEARCH_LEVEL_PLUS = (0.63, 0.54)
-SEARCH_BUSCAR = (0.50, 0.66)
+# Fallback layout: quadrados azuis − / + (painel de busca fica à esquerda
+# no LDPlayer 1280x720). Templates continuam sendo o caminho principal.
+SEARCH_LEVEL_MINUS = (0.246, 0.571)
+SEARCH_LEVEL_PLUS = (0.471, 0.571)
+SEARCH_BUSCAR = (0.36, 0.67)
 SEARCH_LEVEL_OFFSET_X = 0.135
 SEARCH_LEVEL_OFFSET_Y = 0.105
 # Após BUSCAR: nó costuma ficar no centro (OSROKBOT ManualClick 50,50)
@@ -378,9 +379,18 @@ def normalize_gather_queues(raw: Any) -> list[dict[str, Any]]:
                 lvl = int(src.get("level", 1))
             except (TypeError, ValueError):
                 lvl = 1
-            item["level"] = max(1, min(lvl, 8))
+            item["level"] = max(1, min(lvl, 12))
         out.append(item)
     return out
+
+
+def levels_to_try(target: int) -> tuple[int, ...]:
+    """Níveis a tentar, do pedido até o 1.
+
+    Se não houver campo do recurso no nível escolhido, o bot tenta os níveis
+    abaixo (ex.: madeira nv. 5 → 4 → 3 → 2 → 1) antes de desistir da fila.
+    """
+    return tuple(range(max(1, min(12, int(target))), 0, -1))
 
 
 def enabled_gather_queues(cfg: dict[str, Any]) -> list[dict[str, Any]]:
