@@ -1,8 +1,12 @@
 {
+  "_comment": "Exemplo de configuração do RoK Bot para LDPlayer 9. Copie para config.json se quiser partir de um exemplo; o bot também gera config.json sozinho na primeira execução.",
+  "config_version": 2,
   "ui_language": "pt",
   "game_language": "pt",
-  "adb_path": "C:\\Program Files\\BlueStacks_nxt\\HD-Adb.exe",
-  "bluestacks_conf": "C:\\ProgramData\\BlueStacks_nxt\\bluestacks.conf",
+  "emulator": "ldplayer",
+  "adb_path": "C:\\LDPlayer\\LDPlayer9\\adb.exe",
+  "ldplayer_path": "C:\\LDPlayer\\LDPlayer9",
+  "ldplayer_vms_config": "C:\\LDPlayer\\LDPlayer9\\vms\\config",
   "min_delay_ms": 400,
   "max_delay_ms": 1200,
   "match_threshold": 0.82,
@@ -12,100 +16,36 @@
   "recommended_width": 1280,
   "recommended_height": 720,
   "recommended_dpi": 240,
-  "tasks": {
-    "popups": true,
-    "city_collect": true,
-    "quests": true,
-    "vip_tavern": true,
-    "alliance": true,
-    "upgrade": true,
-    "research": true,
-    "train": true,
-    "heal": true,
-    "scout": true,
-    "gather": true,
-    "barbarians": true
-  },
-  "barbarians": {
-    "min_level": 1,
-    "max_level": 8
-  },
-  "gather_marches": 2,
-  "gather_order": ["search_food", "search_wood", "search_stone", "search_gold"],
-  "aggressive_close": true,
   "input_backend": "win32",
   "city_zoom_out": true,
   "city_zoom_out_steps": 1,
+  "city_zoom_wheel_delta": -120,
+  "use_ocr_buttons": true,
+  "auto_locate_buildings": false,
+  "tasks": {
+    "popups": true,
+    "city_collect": false,
+    "quests": false,
+    "vip_tavern": false,
+    "alliance": false,
+    "upgrade": false,
+    "research": false,
+    "train": true,
+    "heal": false,
+    "scout": false,
+    "gather": false,
+    "barbarians": false
+  },
+  "modules": {
+    "train": { "use_zoom": false },
+    "upgrade": { "use_zoom": true },
+    "gather": { "use_zoom": false },
+    "research": { "use_zoom": true }
+  },
   "instances": {
-    "Pie64": {
+    "leidian0": {
       "enabled": true,
-      "label": "Login 1",
-      "city_hall": 1,
-      "building_points": {},
-      "switch_characters": true,
-      "loops_per_character": 8,
-      "switch_wait_s": 25,
-      "active_character_id": "char_1",
-      "characters": [
-        {
-          "id": "char_1",
-          "enabled": true,
-          "label": "Farm Reino A",
-          "kingdom": 1001,
-          "slot_index": 0,
-          "city_hall": 12,
-          "building_points": {},
-          "tap_point": null,
-          "tasks": {}
-        },
-        {
-          "id": "char_2",
-          "enabled": true,
-          "label": "Farm Reino B",
-          "kingdom": 1002,
-          "slot_index": 1,
-          "city_hall": 10,
-          "building_points": {},
-          "tap_point": null,
-          "tasks": {}
-        },
-        {
-          "id": "char_3",
-          "enabled": true,
-          "label": "Farm Reino C",
-          "kingdom": 1003,
-          "slot_index": 2,
-          "city_hall": 8,
-          "building_points": {},
-          "tap_point": null,
-          "tasks": {}
-        },
-        {
-          "id": "char_4",
-          "enabled": true,
-          "label": "Farm Reino D",
-          "kingdom": 1004,
-          "slot_index": 3,
-          "city_hall": 8,
-          "building_points": {},
-          "tap_point": null,
-          "tasks": {}
-        }
-      ]
-    },
-    "Pie64_1": {
-      "enabled": true,
-      "label": "Login 2",
-      "city_hall": 1,
-      "building_points": {},
-      "switch_characters": false,
-      "loops_per_character": 8,
-      "switch_wait_s": 25,
-      "characters": []
-    },
-    "Pie64_2": {
-      "enabled": true,
-      "label": "Login 3",
+      "label": "Farm_1",
       "city_hall": 1,
       "building_points": {},
       "switch_characters": false,

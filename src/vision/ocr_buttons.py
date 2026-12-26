@@ -125,3 +125,61 @@ def find_button_by_text(
         if best is None or score > best[4]:
             best = cand
     return best
+
+
+def find_text(
+    screenshot_rgb: np.ndarray,
+    labels: Iterable[str],
+    *,
+    roi: object | None = None,
+    psm: int = 6,
+    max_width: int = 720,
+) -> tuple[str, float] | None:
+    """Procura qualquer texto (não só botão azul) numa ROI. Retorna (label, score).
+
+    Usado para detecção de verificação/captcha quando não há template.
+    Faz downscale antes do OCR para não custar meio segundo por ciclo.
+    """
+    if not _tesseract_available():
+        return None
+    import pytesseract
+
+    h, w = screenshot_rgb.shape[:2]
+    x0 = y0 = 0
+    x1, y1 = w, h
+    if roi is not None and hasattr(roi, "x0"):
+        x0 = int(w * float(roi.x0))  # type: ignore[attr-defined]
+        y0 = int(h * float(roi.y0))  # type: ignore[attr-defined]
+        x1 = int(w * float(roi.x1))  # type: ignore[attr-defined]
+        y1 = int(h * float(roi.y1))  # type: ignore[attr-defined]
+    region = screenshot_rgb[y0:y1, x0:x1]
+    if region.size == 0:
+        return None
+
+    gray = cv2.cvtColor(region, cv2.COLOR_RGB2GRAY)
+    if gray.shape[1] > max_width:
+        scale = max_width / float(gray.shape[1])
+        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    gray = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+
+    try:
+        text = pytesseract.image_to_string(gray, lang="por+eng", config=f"--psm {psm}")
+    except Exception:
+        try:
+            text = pytesseract.image_to_string(gray, config=f"--psm {psm}")
+        except Exception:
+            return None
+
+    norm = _normalize(text)
+    if not norm:
+        return None
+    for label in labels:
+        needle = _normalize(label)
+        if not needle:
+            continue
+        if needle in norm:
+            return label, 0.9
+        tokens = [t for t in " ".join(ch if ch.isalnum() else " " for ch in norm).split() if t]
+        if any(t == needle for t in tokens):
+            return label, 0.85
+    return None

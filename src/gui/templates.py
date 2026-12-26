@@ -11,10 +11,32 @@ from src.adb.device import AdbDevice, AdbError
 from src.paths import ASSETS
 
 
-# Só cidade (sem zoom) + treinamento de tropas
+# Cidade, treino, coleta + templates críticos de HUD/pop-ups/verificação.
+# O campo de texto da janela aceita qualquer nome; esta lista é só atalho.
 TEMPLATE_CHOICES = [
     "city_button",
     "map_button",
+    "close",
+    "confirm",
+    "claim",
+    "upgrade",
+    "search",
+    "alliance_help",
+    "quest",
+    "heal",
+    "captcha",
+    "verify",
+    "verification",
+    "research",
+    "scout",
+    "explore",
+    "hospital_wounded",
+    "daily_quest",
+    "chapter_quest",
+    "vip_chest",
+    "tavern_chest",
+    "tavern_open",
+    "search_barbarian",
     "train_menu_barracks",
     "train_menu_archery",
     "train_menu_stable",
@@ -66,6 +88,27 @@ TEMPLATE_HINTS = {
     "reunir": "Botão REUNIR azul do painel branco do nó (mapa)",
     "gather": "Botão Novas tropas (popup após REUNIR — alto à direita)",
     "march": "Botão MARCHAR amarelo (enviar tropas)",
+    "close": "X de fechar um painel/modal (recorte só o X)",
+    "confirm": "Palavra CONFIRMAR/OK de um diálogo (sem o fundo)",
+    "claim": "Palavra REIVINDICAR/RECEBER de recompensa",
+    "upgrade": "Botão APRIMORAR/UPGRADE do painel do prédio",
+    "search": "Botão de busca/lupa do mapa (se tiver template próprio)",
+    "alliance_help": "Badge/botão de AJUDA da aliança",
+    "quest": "Ícone de missão no HUD lateral",
+    "heal": "Botão CURAR do hospital",
+    "captcha": "Tela de verificação — recorte um trecho bem característico",
+    "verify": "Tela de verificação — variante",
+    "verification": "Tela de verificação — variante",
+    "research": "Botão PESQUISAR da Academia",
+    "scout": "Botão de enviar escoteiro",
+    "explore": "Botão EXPLORAR do campo de escoteiros",
+    "hospital_wounded": "Badge de feridos no hospital",
+    "daily_quest": "Ícone de missão diária",
+    "chapter_quest": "Ícone de missão de capítulo",
+    "vip_chest": "Baú do VIP",
+    "tavern_chest": "Baú da taverna",
+    "tavern_open": "Botão abrir taverna",
+    "search_barbarian": "Ícone de bárbaro no painel de busca",
 }
 
 

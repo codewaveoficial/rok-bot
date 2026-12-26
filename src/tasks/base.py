@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, Callable
 import random
+import threading
 import time
 
 import numpy as np
@@ -15,6 +16,7 @@ from src.vision.buildings import auto_locate_buildings
 from src.vision.layout import LAYOUT_1280x720
 from src.vision.locator import NO_LAYOUT_NAMES, Locator, Roi
 from src.vision.matcher import MatchResult, TemplateMatcher
+from src.vision.captcha import VerificationDetector
 from src.vision.screen_state import ScreenState, classify_screen
 
 LogFn = Callable[[str], None]
@@ -36,6 +38,12 @@ class TaskContext:
     log: LogFn
     last_screenshot: np.ndarray | None = None
     _locator: Locator | None = None
+    # Preenchidos pelo worker (antes eram atributos dinâmicos com type: ignore)
+    stop_event: threading.Event | None = None
+    city_view_ready: bool = False
+    _view_hint: str = ""
+    _zoom_applied: bool = False
+    _verification: VerificationDetector | None = None
 
     @property
     def locator(self) -> Locator:
@@ -49,16 +57,25 @@ class TaskContext:
         high = int(self.config.get("max_delay_ms", 1200))
         time.sleep(random.uniform(low, high) / 1000.0 * scale)
 
+    @property
+    def verification(self) -> VerificationDetector:
+        if self._verification is None:
+            self._verification = VerificationDetector(self.matcher)
+        return self._verification
+
+    def is_verification(self, screenshot: np.ndarray) -> tuple[bool, str]:
+        """True se a tela parece um desafio de verificação/captcha."""
+        return self.verification.check(screenshot)
+
     def wait(self, seconds: float) -> None:
-        stop = getattr(self, "stop_event", None)
+        stop = self.stop_event
         if stop is not None:
             stop.wait(seconds)
         else:
             time.sleep(seconds)
 
     def aborted(self) -> bool:
-        stop = getattr(self, "stop_event", None)
-        return bool(stop and stop.is_set())
+        return bool(self.stop_event and self.stop_event.is_set())
 
     def shot(self, refresh: bool = False) -> np.ndarray:
         if refresh or self.last_screenshot is None:
@@ -282,7 +299,7 @@ class TaskContext:
 
     def auto_scan_buildings(self, *, overwrite: bool = False) -> int:
         """Localiza prédios por template e grava em instance_cfg['building_points']."""
-        if not bool(self.config.get("auto_locate_buildings", True)):
+        if not bool(self.config.get("auto_locate_buildings", False)):
             return 0
         shot = self.shot(refresh=True)
         if not self.is_in_city(shot):
@@ -714,7 +731,7 @@ class TaskContext:
         """Trava a vista após uma transição intencional (city/map)."""
         if kind not in {"city", "map"}:
             return
-        self._view_hint = kind  # type: ignore[attr-defined]
+        self._view_hint = kind
         self.log(f"Vista fixada: {kind}")
 
     def _view_kind_vision(self, shot: np.ndarray) -> str:
@@ -755,17 +772,17 @@ class TaskContext:
 
         # Martelo / cidade forte sempre manda
         if vision == "city":
-            self._view_hint = "city"  # type: ignore[attr-defined]
+            self._view_hint = "city"
             return "city"
 
         if vision == "map":
-            self._view_hint = "map"  # type: ignore[attr-defined]
+            self._view_hint = "map"
             return "map"
 
         # Hint map só se não houver martelo (nem por cor)
         if hint == "map":
             if self._has_builder_hammer(shot):
-                self._view_hint = "city"  # type: ignore[attr-defined]
+                self._view_hint = "city"
                 return "city"
             return "map"
 
@@ -794,7 +811,7 @@ class TaskContext:
                 self.log("Tela de carregamento — aguardando.")
                 self.wait(2.0)
                 continue
-            if self.matcher.find_any(shot, ["captcha", "verify", "verification"]):
+            if self.is_verification(shot)[0]:
                 break
             # Não destruir painel de treino / upgrade com cliques de "popup"
             if self.is_train_panel(shot):
@@ -947,7 +964,8 @@ class TaskContext:
                 self.fix_view("city")
                 vision = "city"
             self.log(f"Modo coleta — vista: {vision} (sem forçar zoom).")
-            self.city_view_ready = True  # type: ignore[attr-defined]
+            self.city_view_ready = True
+            self._zoom_applied = False
             return True
 
         shot = self.shot(refresh=True)
@@ -962,8 +980,14 @@ class TaskContext:
             self.log("Nao consegui entrar na cidade limpa.")
             return False
 
-        already = bool(getattr(self, "city_view_ready", False))
+        already = self.city_view_ready
         do_zoom = bool(self.config.get("city_zoom_out", True)) and not already if zoom is None else zoom
+
+        if not do_zoom:
+            self._zoom_applied = False
+        elif self._zoom_applied and self.is_in_city():
+            # Idempotente: o worker já aplicou o zoom para este módulo.
+            return True
 
         if do_zoom and self.is_in_city():
             return self._apply_city_zoom()
@@ -1016,7 +1040,8 @@ class TaskContext:
                 self.log("Saiu da cidade apos zoom - recuperando.")
                 self.go_city()
             else:
-                self.city_view_ready = True  # type: ignore[attr-defined]
+                self.city_view_ready = True
+                self._zoom_applied = True
                 self.log("Zoom da cidade aplicado.")
                 self.auto_scan_buildings(overwrite=False)
         except Exception as exc:
@@ -1040,7 +1065,7 @@ class TaskContext:
                 return True
             # Hint duvidoso — continua e abre o mapa de verdade
             self.log("Hint de mapa duvidoso — abrindo o mapa pelo botão.")
-            self._view_hint = "city"  # type: ignore[attr-defined]
+            self._view_hint = "city"
 
         if self.has_blocking_overlay(shot):
             self.clear_ui(rounds=2)

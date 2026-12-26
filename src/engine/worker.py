@@ -18,6 +18,8 @@ from src.engine.modules import module_for_task, module_use_zoom
 from src.tasks import TASKS
 from src.tasks.base import TaskContext
 from src.tasks.popups import CaptchaError
+from src.vision.captcha import VerificationDetector
+from src.vision.inventory import CRITICAL_TEMPLATES, template_status
 from src.tasks.switch_character import SwitchCharacterTask
 from src.vision.matcher import TemplateMatcher
 
@@ -85,9 +87,7 @@ class InstanceWorker(threading.Thread):
         return always, city, map_tasks
 
     def _task_wants_zoom(self, task) -> bool:
-        if getattr(task, "use_city_zoom", None) is not None:
-            # Config do módulo sobrescreve o default da classe
-            return module_use_zoom(self.config, task.name)
+        """A config do módulo é a única fonte de verdade do zoom."""
         return module_use_zoom(self.config, task.name)
 
     def _reset_city_no_zoom(self, ctx: TaskContext) -> bool:
@@ -121,7 +121,7 @@ class InstanceWorker(threading.Thread):
             if ok:
                 self.city_zoom_on = True
                 self.city_view_ready = True
-                ctx.city_view_ready = True  # type: ignore[attr-defined]
+                ctx.city_view_ready = True
             return ok
 
         # Sem zoom
@@ -134,7 +134,7 @@ class InstanceWorker(threading.Thread):
         if ok:
             self.city_zoom_on = False
             self.city_view_ready = True
-            ctx.city_view_ready = True  # type: ignore[attr-defined]
+            ctx.city_view_ready = True
         return ok
 
     def _run_tasks(self, tasks, ctx: TaskContext) -> tuple[bool, bool]:
@@ -199,7 +199,7 @@ class InstanceWorker(threading.Thread):
             rec_h = int(self.config.get("recommended_height", 720))
             rec_dpi = int(self.config.get("recommended_dpi", 240))
             self.log("Alinhando janela ao ADB (sem reiniciar a instância)...")
-            for msg in ensure_display_matches_adb(
+            messages = ensure_display_matches_adb(
                 self.instance,
                 self.config,
                 width=rec_w,
@@ -207,9 +207,10 @@ class InstanceWorker(threading.Thread):
                 dpi=rec_dpi,
                 reboot_if_needed=False,
                 apply_android_resolution=False,
-                log=self.log,
-            ):
-                pass
+                log=None,
+            )
+            for msg in messages:
+                self.log(msg)
         except Exception as exc:
             self.log(f"Aviso ao alinhar display: {exc}")
         try:
@@ -238,29 +239,16 @@ class InstanceWorker(threading.Thread):
         except Exception as exc:
             self.log(f"Screenshot inicial falhou: {exc}")
 
-        # Inventario de templates — sem PNG o mapa e boa parte do HUD ficam cegos
-        critical = [
-            "close",
-            "confirm",
-            "claim",
-            "upgrade",
-            "search",
-            "gather",
-            "march",
-            "alliance_help",
-            "quest",
-            "heal",
-            "map_button",
-        ]
-        present = [n for n in critical if matcher.has_template(n)]
-        missing = [n for n in critical if n not in present]
-        self.log(f"Templates criticos: {len(present)}/{len(critical)} presentes.")
-        if missing:
+        # Inventário de templates — sem PNG o mapa e boa parte do HUD ficam cegos
+        status = template_status(matcher, CRITICAL_TEMPLATES)
+        self.log(f"Templates criticos: {status.ratio} presentes.")
+        if status.missing:
             self.log(
                 "FALTAM templates: "
-                + ", ".join(missing)
-                + ". Use a GUI (Capturar/Recortar) em src/assets/pt/. "
-                "Sem search/gather/march o mapa fica desligado."
+                + ", ".join(status.missing)
+                + ". Use a GUI (Capturar/Recortar) em src/assets/"
+                + str(self.config.get("game_language", "pt"))
+                + "/. Sem search/gather/march o mapa fica desligado."
             )
         works = []
         if (instance_cfg.get("building_points") or {}):
@@ -305,8 +293,8 @@ class InstanceWorker(threading.Thread):
                     instance_cfg=effective,
                     log=self.log,
                 )
-                ctx.stop_event = self.stop_event  # type: ignore[attr-defined]
-                ctx.city_view_ready = self.city_view_ready  # type: ignore[attr-defined]
+                ctx.stop_event = self.stop_event
+                ctx.city_view_ready = self.city_view_ready
 
                 screenshot = device.screenshot()
                 ctx.last_screenshot = screenshot
@@ -445,13 +433,16 @@ class InstanceWorker(threading.Thread):
 
     def _wait_captcha(self, device: AdbDevice, matcher: TemplateMatcher) -> None:
         self.paused_captcha = True
+        detector = VerificationDetector(matcher)
+        self.log("PAUSADO: verificação/captcha na tela. Resolva manualmente no emulador.")
         while not self.stop_event.is_set():
             self.stop_event.wait(5)
             try:
                 shot = device.screenshot()
             except AdbError:
                 continue
-            if matcher.find_any(shot, ["captcha", "verify", "verification"]) is None:
+            hit, _detail = detector.check(shot)
+            if not hit:
                 self.log("Verificação sumiu. Retomando.")
                 self.paused_captcha = False
                 break

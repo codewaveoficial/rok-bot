@@ -15,7 +15,7 @@ from src.engine.worker import InstanceWorker
 from src.gui.game_check import GameCheckFrame
 from src.gui.manager import InstanceManagerFrame
 from src.gui import theme as T
-from src.paths import CAPTURES, ensure_runtime_dirs
+from src.paths import ensure_runtime_dirs
 from src.vision.train_ui import TRAIN_BUILDINGS, TRAIN_BUILDING_LABELS
 
 BUILDINGS = [
@@ -354,7 +354,7 @@ class BotApp(ctk.CTk):
 
         ctk.CTkLabel(
             shared,
-            text="1) Selecione a farm  ·  2) Configure Treino/Coletas  ·  3) Iniciar",
+            text="1) Selecione a farm  ·  2) Marque prédios/treino  ·  3) Escolha os módulos  ·  4) Iniciar",
             text_color=T.MUTED,
             font=ctk.CTkFont(family=T.FONT_UI, size=12),
             anchor="w",
@@ -367,33 +367,45 @@ class BotApp(ctk.CTk):
             text="Módulos:",
             font=ctk.CTkFont(family=T.FONT_UI, weight="bold"),
             text_color=T.TEXT,
-        ).pack(side="left", padx=(0, 12))
+        ).pack(anchor="w", pady=(0, 2))
+
+        # Checkboxes dinâmicos: qualquer módulo novo em MODULES aparece aqui.
+        from src.engine.modules import MODULES
+
         tasks_cfg = self.config_data.get("tasks") or {}
-        self.module_train = ctk.BooleanVar(value=bool(tasks_cfg.get("train", True)))
-        self.module_gather = ctk.BooleanVar(value=bool(tasks_cfg.get("gather", False)))
-        self.module_upgrade = ctk.BooleanVar(value=False)
-        ctk.CTkCheckBox(
-            modules,
-            text="Treino",
-            variable=self.module_train,
-            command=self._on_modules_changed,
-            width=100,
-            fg_color=T.GREEN,
-            hover_color=T.GREEN_DARK,
-            border_color=T.BORDER,
-            text_color=T.TEXT,
-        ).pack(side="left", padx=(0, 10))
-        ctk.CTkCheckBox(
-            modules,
-            text="Coletas",
-            variable=self.module_gather,
-            command=self._on_modules_changed,
-            width=100,
-            fg_color=T.GREEN,
-            hover_color=T.GREEN_DARK,
-            border_color=T.BORDER,
-            text_color=T.TEXT,
-        ).pack(side="left")
+        self.module_vars: dict[str, ctk.BooleanVar] = {}
+        row = ctk.CTkFrame(modules, fg_color="transparent")
+        row.pack(fill="x")
+        per_row = 6
+        for idx, mod in enumerate(MODULES):
+            if idx and idx % per_row == 0:
+                row = ctk.CTkFrame(modules, fg_color="transparent")
+                row.pack(fill="x", pady=(6, 0))
+            var = ctk.BooleanVar(value=bool(tasks_cfg.get(mod.task, False)))
+            self.module_vars[mod.id] = var
+            # Aliases usados pelo restante da GUI
+            if mod.id == "train":
+                self.module_train = var
+            elif mod.id == "gather":
+                self.module_gather = var
+            elif mod.id == "upgrade":
+                self.module_upgrade = var
+            box = ctk.CTkCheckBox(
+                row,
+                text=mod.title,
+                variable=var,
+                command=self._on_modules_changed,
+                width=130,
+                fg_color=T.GREEN,
+                hover_color=T.GREEN_DARK,
+                border_color=T.BORDER,
+                text_color=T.TEXT,
+            )
+            box.pack(side="left", padx=(0, 8))
+            if mod.id == "popups":
+                # Pop-ups é obrigatório: o worker sempre roda essa task.
+                var.set(True)
+                box.configure(state="disabled")
 
         body = ctk.CTkFrame(parent, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
@@ -431,11 +443,13 @@ class BotApp(ctk.CTk):
         )
         self.bot_tabs.pack(fill="both", expand=True)
         tab_train = self.bot_tabs.add("Treino")
+        tab_buildings = self.bot_tabs.add("Construções")
         tab_gather = self.bot_tabs.add("Coletas")
         tab_config = self.bot_tabs.add("Configuração")
         self.bot_tabs.set("Treino")
 
         self._build_train_module(tab_train)
+        self._build_buildings_module(tab_buildings)
         self._build_gather_module(tab_gather)
         self._build_config_module(tab_config)
 
@@ -672,6 +686,28 @@ class BotApp(ctk.CTk):
             fg_color=T.GREEN_DARK,
             hover_color=T.GREEN,
             font=ctk.CTkFont(family=T.FONT_UI, weight="bold"),
+            corner_radius=10,
+        ).pack(side="left", padx=(0, 8))
+        row2 = ctk.CTkFrame(wrap, fg_color="transparent")
+        row2.pack(fill="x", padx=6, pady=(0, 8))
+        ctk.CTkButton(
+            row2,
+            text="Diagnóstico",
+            width=140,
+            height=40,
+            command=self.run_doctor,
+            fg_color=T.SURFACE_3,
+            hover_color=T.BORDER,
+            corner_radius=10,
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            row2,
+            text="Teste seco (sem clicar)",
+            width=190,
+            height=40,
+            command=self.run_probe,
+            fg_color=T.SURFACE_3,
+            hover_color=T.BORDER,
             corner_radius=10,
         ).pack(side="left")
 
@@ -972,7 +1008,7 @@ class BotApp(ctk.CTk):
         )
 
     def _build_buildings_module(self, parent) -> None:
-        """Aba Construções: status/CH/slots; ações principais ficam na barra acima das abas."""
+        """Aba Construções: marcação de prédios + status de pré-requisitos."""
         head = ctk.CTkFrame(parent, fg_color="transparent")
         head.pack(side="top", fill="x", padx=8, pady=(8, 4))
         ctk.CTkLabel(
@@ -980,10 +1016,56 @@ class BotApp(ctk.CTk):
             text="Marcar construções da cidade",
             font=ctk.CTkFont(size=14, weight="bold"),
         ).pack(anchor="w", padx=4, pady=(2, 2))
+        ctk.CTkLabel(
+            head,
+            text=(
+                "Marque a Prefeitura para o módulo Construções, a Academia para Pesquisa, "
+                "o Hospital para Curar e o Campo de escoteiros para Escoteiros. "
+                "Marque e rode no MESMO zoom do módulo."
+            ),
+            text_color="#9aa4b2",
+            anchor="w",
+            wraplength=560,
+            justify="left",
+        ).pack(fill="x", padx=4, pady=(0, 6))
         self.buildings_status = ctk.CTkLabel(
             head, text="", text_color="#cfd8dc", anchor="w"
         )
         self.buildings_status.pack(fill="x", padx=4, pady=(0, 4))
+
+        actions = ctk.CTkFrame(head, fg_color="transparent")
+        actions.pack(fill="x", padx=4, pady=(0, 8))
+        ctk.CTkButton(
+            actions,
+            text="Marcar prédios",
+            width=150,
+            height=36,
+            command=self.calibrate_selected,
+            fg_color=T.GREEN,
+            hover_color=T.GREEN_DARK,
+            font=ctk.CTkFont(family=T.FONT_UI, weight="bold"),
+            corner_radius=10,
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            actions,
+            text="Marcar campo de treino",
+            width=190,
+            height=36,
+            command=self.calibrate_train_fields,
+            fg_color=T.GREEN_DARK,
+            hover_color=T.GREEN,
+            corner_radius=10,
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            actions,
+            text="Limpar todas as marcas",
+            width=180,
+            height=36,
+            command=self._clear_all_marks,
+            fg_color=T.SURFACE_3,
+            hover_color=T.RED_DARK,
+            corner_radius=10,
+        ).pack(side="left")
 
         ch_row = ctk.CTkFrame(head, fg_color="transparent")
         ch_row.pack(fill="x", padx=4, pady=(0, 4))
@@ -1185,6 +1267,8 @@ class BotApp(ctk.CTk):
             lbl.configure(text="Selecione uma farm à esquerda.", text_color=T.DIM)
             return
         from src.paths import ASSETS
+        from src.vision.inventory import CRITICAL_TEMPLATES, template_status
+        from src.vision.matcher import TemplateMatcher
 
         lang = str(self.config_data.get("game_language") or "pt")
         asset_dir = ASSETS / lang
@@ -1196,13 +1280,68 @@ class BotApp(ctk.CTk):
             "train_confirm",
         )
         present = sum(1 for n in needed if (asset_dir / f"{n}.png").exists())
+        matcher = TemplateMatcher(
+            lang, float(self.config_data.get("match_threshold", 0.82))
+        )
+        critical = template_status(matcher, CRITICAL_TEMPLATES)
+        missing = ", ".join(critical.missing[:6]) + ("…" if len(critical.missing) > 6 else "")
         lbl.configure(
             text=(
-                f"Farm: {inst.display_name} ({inst.serial}) · "
-                f"{inst.resolution_label} · templates treino {present}/{len(needed)} em assets/{lang}/"
+                f"Farm: {inst.display_name} ({inst.serial}) · {inst.resolution_label}\n"
+                f"Templates de treino: {present}/{len(needed)} · "
+                f"críticos: {critical.ratio} em assets/{lang}/"
+                + (f"\nFaltam: {missing}" if missing else "")
             ),
-            text_color=T.GREEN if present == len(needed) else T.AMBER,
+            text_color=T.GREEN if critical.ok and present == len(needed) else T.AMBER,
         )
+
+    def run_probe(self) -> None:
+        """Teste seco: captura a tela e loga o que a visão enxerga (sem clicar)."""
+        inst = self.selected_instance()
+        if not inst:
+            self.append_log("app", "Selecione uma farm antes do teste seco.")
+            return
+        self.append_log(inst.name, "Teste seco: capturando tela (nenhum clique)...")
+
+        def work() -> None:
+            try:
+                from src.vision.diagnose import diagnose_screenshot
+                from src.vision.matcher import TemplateMatcher
+
+                device = self._device_for(inst)
+                device.connect()
+                if not device.is_online():
+                    raise AdbError("instância offline")
+                shot = device.screenshot()
+                matcher = TemplateMatcher(
+                    str(self.config_data.get("game_language", "pt")),
+                    float(self.config_data.get("match_threshold", 0.82)),
+                )
+                instance_cfg = (self.config_data.get("instances") or {}).get(inst.name) or {}
+                lines = diagnose_screenshot(shot, matcher, self.config_data, instance_cfg)
+                self.after(0, lambda: [self.append_log(inst.name, line) for line in lines])
+            except Exception as exc:
+                self.after(
+                    0, lambda exc=exc: self.append_log(inst.name, f"Teste seco falhou: {exc}")
+                )
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def run_doctor(self) -> None:
+        """Roda o checklist do primeiro uso e joga o resultado no console da GUI."""
+        from src.doctor import format_report, run_doctor
+
+        self.append_log("app", "Rodando diagnóstico (LDPlayer, ADB, jogo, templates)...")
+
+        def work() -> None:
+            try:
+                lines, problems = run_doctor(self.config_data, deep=True)
+                report = format_report(lines, problems)
+            except Exception as exc:
+                report = [f"[FALHA] diagnóstico: {exc}"]
+            self.after(0, lambda: [self.append_log("doctor", line) for line in report])
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _clear_train_marks(self) -> None:
         """Remove só as marcas dos 4 campos de treino + lugar vazio."""
@@ -1386,29 +1525,30 @@ class BotApp(ctk.CTk):
     def _on_modules_changed(self) -> None:
         self._persist_module_flags()
         save_config(self.config_data)
-        parts = []
-        if hasattr(self, "module_train") and self.module_train.get():
-            parts.append("treino")
-        if hasattr(self, "module_gather") and self.module_gather.get():
-            parts.append("coletas")
+        from src.engine.modules import MODULES
+
+        parts = [
+            mod.title
+            for mod in MODULES
+            if (self.module_vars.get(mod.id) is not None and self.module_vars[mod.id].get())
+        ]
         self.append_log(
             "app",
             "Módulos: " + (", ".join(parts) if parts else "nenhum") + ".",
         )
 
     def _persist_module_flags(self) -> None:
-        from src.engine.modules import sync_modules_from_tasks
+        """Espelha os checkboxes em config['tasks'] — nunca força módulo desligado."""
+        from src.engine.modules import MODULES, sync_modules_from_tasks
 
+        module_vars = getattr(self, "module_vars", None) or {}
+        if not module_vars:
+            return
         tasks = self.config_data.setdefault("tasks", {})
-        tasks["upgrade"] = False
-        tasks["research"] = False
-        tasks["barbarians"] = False
-        if hasattr(self, "module_train"):
-            tasks["train"] = bool(self.module_train.get())
-        if hasattr(self, "module_gather"):
-            tasks["gather"] = bool(self.module_gather.get())
-        if hasattr(self, "module_upgrade"):
-            self.module_upgrade.set(False)
+        for mod in MODULES:
+            var = module_vars.get(mod.id)
+            if var is not None:
+                tasks[mod.task] = bool(var.get())
         sync_modules_from_tasks(self.config_data)
 
     def _sync_config(self) -> None:
@@ -1710,7 +1850,7 @@ class BotApp(ctk.CTk):
                 )
                 array = self._capture_city_zoomed(inst, zoom=False)
             except Exception as exc:
-                def _fail() -> None:
+                def _fail(exc: Exception = exc) -> None:
                     try:
                         self.deiconify()
                     except Exception:
@@ -1748,7 +1888,7 @@ class BotApp(ctk.CTk):
                 device.connect()
                 array = device.screenshot()
             except Exception as exc:
-                def _fail() -> None:
+                def _fail(exc: Exception = exc) -> None:
                     try:
                         self.deiconify()
                     except Exception:
@@ -1830,7 +1970,7 @@ class BotApp(ctk.CTk):
             try:
                 array = self._capture_city_zoomed(inst, zoom=zoom)
             except Exception as exc:
-                def _fail() -> None:
+                def _fail(exc: Exception = exc) -> None:
                     try:
                         self.deiconify()
                     except Exception:
@@ -1873,55 +2013,86 @@ class BotApp(ctk.CTk):
             self.append_log("app", "Selecione uma conta antes de iniciar.")
             return
 
+        from src.engine.modules import MODULES
+        from src.tasks import TASKS
         from src.vision.gather_ui import enabled_gather_queues
+        from src.vision.matcher import TemplateMatcher
 
-        want_train = bool(getattr(self, "module_train", None) and self.module_train.get())
-        want_gather = bool(getattr(self, "module_gather", None) and self.module_gather.get())
-        if not want_train and not want_gather:
-            self.append_log("app", "Ative Treino e/ou Coletas antes de iniciar.")
+        enabled_modules = [
+            mod
+            for mod in MODULES
+            if self.module_vars.get(mod.id) is not None and self.module_vars[mod.id].get()
+        ]
+        if not any(mod.id != "popups" for mod in enabled_modules):
+            self.append_log("app", "Ative pelo menos um módulo de ação antes de iniciar.")
             return
 
         points = self._building_points(selected)
-        train_marked = sum(1 for n in TRAIN_BUILDINGS if _point_ok(points.get(n)))
         bucket = (self.config_data.get("instances") or {}).get(selected.name) or {}
         ensure_characters(bucket)
         char = active_character(bucket)
         queues = enabled_gather_queues(char) or enabled_gather_queues(bucket) or enabled_gather_queues(
             self.config_data
         )
+        train_marked = sum(1 for n in TRAIN_BUILDINGS if _point_ok(points.get(n)))
+        matcher = TemplateMatcher(
+            str(self.config_data.get("game_language", "pt")),
+            float(self.config_data.get("match_threshold", 0.82)),
+        )
 
-        run_train = want_train and train_marked > 0
-        run_gather = want_gather and bool(queues)
+        run_flags: dict[str, bool] = {mod.task: True for mod in enabled_modules}
 
-        if want_train and train_marked == 0:
+        # Validação por módulo: desliga só o que não tem pré-requisito nesta sessão.
+        train_templates_ok = all(
+            matcher.has_template(f"train_menu_{suffix}")
+            for suffix in ("barracks", "archery", "stable", "siege")
+        )
+        if run_flags.get("train") and train_marked == 0 and not train_templates_ok:
             self.append_log(
                 selected.name,
-                "Treino ativo, mas nenhum campo marcado — aba Treino.",
+                "Treino ativo, mas nenhum campo marcado — use a aba Treino "
+                "(ou capture os 4 templates train_menu_*).",
             )
-        if want_gather and not queues:
+            run_flags["train"] = False
+        if run_flags.get("gather") and not queues:
             self.append_log(
                 selected.name,
-                "Coletas ativas, mas nenhuma fila ligada — aba Coletas.",
+                "Coletas ativas, mas nenhuma fila ligada — use a aba Coletas.",
             )
-        if not run_train and not run_gather:
-            self.append_log(selected.name, "Nada para executar — configure Treino ou Coletas.")
+            run_flags["gather"] = False
+        if run_flags.get("upgrade") and "city_hall" not in points:
+            self.append_log(
+                selected.name,
+                "Construções ativas, mas a Prefeitura não está marcada — aba Construções.",
+            )
+            run_flags["upgrade"] = False
+        if run_flags.get("research") and not matcher.has_template("research"):
+            self.append_log(
+                selected.name,
+                "Pesquisa ativa, mas falta o template research (capture o botão PESQUISAR).",
+            )
+            run_flags["research"] = False
+        if run_flags.get("scout") and not any(
+            matcher.has_template(n) for n in ("scout", "explore", "village", "cave")
+        ):
+            self.append_log(
+                selected.name,
+                "Escoteiros ativos, mas falta o template scout/explore.",
+            )
+            run_flags["scout"] = False
+
+        run_flags = {name: on for name, on in run_flags.items() if on}
+        if not run_flags:
+            self.append_log(
+                selected.name,
+                "Nada para executar — marque prédios/crie filas antes de iniciar.",
+            )
             return
 
         tasks = self.config_data.setdefault("tasks", {})
-        for name in list(tasks.keys()):
-            tasks[name] = False
+        for task in TASKS:
+            tasks[task.name] = bool(run_flags.get(task.name, False))
         tasks["popups"] = True
-        tasks["train"] = run_train
-        tasks["gather"] = run_gather
-        if hasattr(self, "module_train"):
-            self.module_train.set(want_train)
-        if hasattr(self, "module_gather"):
-            self.module_gather.set(want_gather)
-        if hasattr(self, "module_upgrade"):
-            self.module_upgrade.set(False)
-
-        for name, b in (self.config_data.get("instances") or {}).items():
-            b["enabled"] = name == selected.name
         save_config(self.config_data)
 
         self.stop_event = threading.Event()
@@ -1933,11 +2104,15 @@ class BotApp(ctk.CTk):
         self.start_btn.configure(state="disabled")
         self.stop_btn.configure(state="normal")
         self._set_status_pill(True)
+
         parts = ["popups"]
-        if run_train:
+        if run_flags.get("train"):
             parts.append(f"treino({train_marked})")
-        if run_gather:
+        if run_flags.get("gather"):
             parts.append(f"coleta({len(queues)} filas)")
+        for name in run_flags:
+            if name not in {"train", "gather", "popups"}:
+                parts.append(name)
         self.append_log(
             "app",
             f"Bot iniciado em {selected.display_name} — tarefas: {', '.join(parts)}.",
@@ -2427,7 +2602,7 @@ class CalibrateWindow(ctk.CTkToplevel):
             try:
                 array = master._capture_city_zoomed(self.instance, zoom=not self.no_zoom)
             except Exception as exc:
-                self.after(0, lambda: self._reload_done(None, str(exc)))
+                self.after(0, lambda exc=exc: self._reload_done(None, str(exc)))
                 return
             self.after(0, lambda: self._reload_done(array, None))
 

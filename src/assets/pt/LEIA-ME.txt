@@ -24,3 +24,24 @@ Se capturar o prédio inteiro em train_menu_*: ok para achar o campo.
 Para o menu, o ideal é um recorte pequeno (~60px) só do hex de treino.
 
 Resolução recomendada: 1280x720.
+
+=== Templates criticos (alem do treino) ===
+
+Para o bot enxergar o HUD inteiro, capture tambem (mesma resolucao 1280x720):
+
+  close          = X de fechar painel/modal
+  confirm        = palavra CONFIRMAR/OK
+  claim          = palavra REIVINDICAR/RECEBER
+  upgrade        = botao APRIMORAR do painel do predio
+  search         = botao de busca/lupa do mapa (se tiver template proprio)
+  alliance_help  = badge/botao de AJUDA da alianca
+  quest          = icone de missao no HUD
+  heal           = botao CURAR do hospital
+  captcha / verify / verification = tela de verificacao (o bot pausa)
+
+Opcionais por modulo: research, scout, explore, hospital_wounded,
+daily_quest, chapter_quest, vip_chest, tavern_chest, tavern_open,
+search_barbarian.
+
+Use a GUI -> Configuracao -> Capturar template. A lista ja inclui esses nomes.
+Sem template de verificacao, o bot usa OCR como rede de segurança.

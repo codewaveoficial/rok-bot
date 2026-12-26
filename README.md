@@ -1,161 +1,153 @@
 # RoK Bot — LDPlayer
 
-Bot Windows para **Rise of Kingdoms** no **LDPlayer 9**, via ADB + visão (OpenCV / OCR).  
-Não injeta memória no jogo e **não resolve captcha**: se aparecer verificação, a instância pausa.
+Bot Windows para **Rise of Kingdoms** no **LDPlayer 9**, via ADB + visão computacional
+(OpenCV / OCR). Não injeta memória no jogo e **não resolve captcha**: se aparecer
+verificação, a instância pausa até você resolver.
 
-Automatizar RoK quebra o ToS da Lilith. Use por sua conta e risco.
-
----
-
-## O que o sistema faz hoje
-
-| Módulo | Status | Onde | Zoom cidade |
-|--------|--------|------|-------------|
-| **Treino** | Pronto (foco atual) | Cidade | **Desligado** |
-| Pop-ups | Pronto | Sempre | — |
-| Construções (upgrade) | Pronto (marcar prédios) | Cidade | Ligado |
-| Coletas no mapa | Pronto (filas) | Mapa | — |
-| Hospital, missões, VIP/taverna, aliança, pesquisa, escoteiros | Código existe | Cidade/mapa | Conforme módulo |
-| Paz / bárbaros | Placeholder na GUI | — | — |
-
-**Treino** (fluxo real):
-1. Abre a cidade **sem zoom**
-2. Clica nos campos marcados (quartel, arqueiros, estábulo, cerco)
-3. Se o menu radial mostra `>>` (já treinando) → pula
-4. Senão clica no **hex de treino** (template `train_menu_*` ou detecção/offset)
-5. No painel TREINAMENTO, clica **TREINAR**  
-   - Cerco: sempre força **T1** antes de TREINAR
-6. Desmarca o prédio num **lugar vazio** (grama) para não acertar a taberna/HUD
-
-Também há: multi-instância LDPlayer, idioma do jogo **pt/en**, console ao vivo, captura de templates e calibração de pontos na tela.
+> Automatizar RoK quebra o ToS da Lilith. Use por sua conta e risco.
 
 ---
 
-## Requisitos
+## Início rápido (primeira vez)
 
-- Windows 10/11
-- [LDPlayer 9](https://www.ldplayer.net/)
-- Python 3.10+ (testado com 3.12+)
-- [Tesseract OCR](https://github.com/UB-Mannheim/tesseract/wiki) (OCR de botões; opcional se só usar templates)
-- RoK instalado na instância, **fora do tutorial**
+```bat
+iniciar.bat          :: instala dependências (1ª vez) + diagnóstico + abre a GUI
+```
 
----
+Ou passo a passo:
 
-## Setup do LDPlayer (obrigatório)
+```bat
+install.bat          :: instala as dependências
+python main.py       :: abre a GUI
+```
 
-1. Crie/abra a instância (ex.: `Farm_1`)
+Atalhos: `diagnostico.bat`, `teste-seco.bat`, `listar-instancias.bat`.
+
+Antes de tudo, rode o diagnóstico — ele diz exatamente o que está faltando:
+
+```bat
+python -m src.cli --doctor
+```
+
+O checklist verifica Python, `adb.exe`, `ldconsole.exe`, instâncias do LDPlayer,
+resolução 1280×720, se o RoK está instalado, Tesseract OCR e os templates do jogo.
+Ele também está disponível dentro da GUI: **Configuração → Diagnóstico**.
+
+### Setup do LDPlayer (obrigatório)
+
+1. Instale o [LDPlayer 9](https://www.ldplayer.net/) e crie uma instância (ex.: `Farm_1`)
 2. Resolução **paisagem 1280×720**, DPI **240**
 3. ADB ativo (o bot usa `C:\LDPlayer\LDPlayer9\adb.exe` por padrão)
-4. RoK em **português** ou **inglês** — o mesmo idioma da GUI (`game_language`)
+4. RoK instalado **fora do tutorial**, em português ou inglês
 5. Janela do jogo aberta e visível
 
-Na GUI: **Ajustar 1280×720** tenta alinhar a janela ao ADB.  
-Se a resolução estiver errada, os templates não batem.
+Na GUI, **Ajustar 1280×720** alinha a janela ao ADB. Se a resolução estiver errada,
+os templates não batem.
 
 ---
 
-## Instalação e execução
+## O que o bot faz hoje
 
-```bat
-install.bat
-run.bat
-```
+| Módulo | Status | Como funciona | Pré-requisito |
+|--------|--------|---------------|---------------|
+| **Treino** | ✅ Pronto | Templates + pontos marcados; seleciona tier T1–T5 | Marcar 4 campos na aba Treino |
+| **Coletas (mapa)** | ✅ Pronto | Lupa → recurso → nível → BUSCAR → marcha | Filas na aba Coletas + templates |
+| **Coleta na cidade** | ✅ Pronto | Bolhas de recurso por cor | — |
+| **Aliança (ajuda)** | ✅ Pronto | Badge de ajuda por cor | — |
+| **Pop-ups** | ✅ Pronto | Fecha X/confirma por layout e cor | — |
+| **Construções (Prefeitura)** | ⚠️ Parcial | Seta de nível + cadeia de "Ir" | Marcar Prefeitura (template `upgrade` opcional) |
+| **Hospital** | ⚠️ Parcial | Badge de feridos por cor | Melhor com `heal`/`hospital_wounded` |
+| **Missões** | ⚠️ Parcial | Badge vermelho lateral | Melhor com `quest`/`daily_quest` |
+| **VIP / Taverna** | ⚠️ Parcial | Heurística de cor + prédios marcados | Templates `vip_chest`/`tavern_*` |
+| **Bárbaros** | ⚠️ Parcial | Cliques por posição do painel | Template `search_barbarian` |
+| **Pesquisa** | ⚠️ Parcial | Clica Academia e chuta slots | Marcar Academia + template `research` |
+| **Escoteiros** | ❌ Incompleto | Recusa rodar sem template | `scout`/`explore` + marcar campo |
+| **Captcha** | ⚠️ Detecção | Templates **ou** OCR de fallback (precisa do Tesseract) | Capture `captcha`/`verify` para mais confiabilidade |
 
-Ou:
-
-```bat
-python -m pip install -r requirements.txt
-python main.py
-```
-
-Na primeira execução o bot cria `config.json` a partir dos defaults (caminho do LDPlayer, tarefas, etc.).
-
-Teste só o ADB:
-
-```bat
-python -m src.cli --list
-python -m src.cli --screenshot
-```
-
----
-
-## Interface (assistente em 3 passos)
-
-### 1. Instâncias
-- Detecta emuladores LDPlayer (`leidian0`, `leidian1`, …)
-- Mostra online/offline, resolução e meta de farms
-- Selecione a conta/farm que vai usar
-
-### 2. Jogo
-- Checagem se o RoK está instalado/aberto na instância
-
-### 3. Bot
-Fluxo sugerido na própria tela:
-
-1. Selecione a farm  
-2. Marque o treino  
-3. Ative o módulo **Treino**  
-4. **Iniciar**
-
-**Controles:** Iniciar / Parar · Testar ADB · Ajustar 1280×720 · Capturar template · Limpar marcas  
-
-**Abas:**
-
-| Aba | Uso |
-|-----|-----|
-| **Treino** | Marcar os 4 campos + lugar vazio; status das marcas |
-| **Construções** | Nível da Prefeitura + marcar prédios (módulo com zoom) |
-| **Coletas** | Filas de coleta no mapa (recurso + nível) |
-| **Paz** | Em breve |
-
-Console ao vivo à direita: cada tap, status e erro.
+Na GUI você liga/desliga qualquer módulo pelos checkboxes **Módulos**. O bot só
+desliga automaticamente o que não tiver pré-requisito nesta sessão (ex.: Treino
+sem campo marcado) e avisa no console.
 
 ---
 
-## Treino — primeiro uso (recomendado)
+## Interface
 
-Com o RoK na **cidade, sem zoom**, na mesma vista que o bot vai usar:
+Assistente em 3 passos: **Instâncias → Jogo → Bot**.
 
-1. **Marcar campos de treino** — clique no quartel, arqueiros, estábulo e oficina de cerco  
-2. **Marcar lugar vazio** — um ponto de grama livre (desmarcar prédio sem acertar HUD/taberna)  
-3. **Capturar template** (se ainda não tiver):
-   - Hex flutuante de treino de cada prédio → `train_menu_barracks`, `archery`, `stable`, `siege`  
-     (recorte **só do hex** ~100–130px, não o prédio inteiro)
-   - Botão azul **TREINAR** no painel → `train_confirm`  
-   - Opcional: **ACELERAR** → `train_speedup`  
-   - HUD: `city_button`, `map_button`
-4. Ative o módulo **Treino** e **Iniciar**
+No passo **Bot**:
 
-Arquivos em `src/assets/pt/` (ou `en/`). Guia rápido: `src/assets/pt/LEIA-ME.txt`.
+- **Farm**: selecione a instância/configuração de conta
+- **Módulos**: checkboxes de todos os módulos (Treino, Construções, Coletas, Hospital, Missões, VIP, Aliança, Pesquisa, Escoteiros, Bárbaros, Pop-ups)
+- **Abas**:
+  - **Treino** — marcar os 4 campos, lugar vazio, tier por prédio, calibrar ícones T1–T5
+  - **Construções** — marcar Prefeitura, Academia, Hospital, Taverna, Campo de escoteiros etc.
+  - **Coletas** — filas de coleta (recurso + nível)
+  - **Configuração** — Testar ADB, Ajustar 1280×720, Capturar template, Diagnóstico, Teste seco
+- **Console ao vivo**: cada tap, status e erro
 
-### Dicas de treino
-- Marque e rode **sem zoom** (módulo Treino usa `use_zoom: false`)
-- Se o cerco fica baixo na tela, o hex pode aparecer mais para baixo — o bot aceita match perto do prédio
-- Cerco sempre seleciona **T1** antes de TREINAR
-- Campos com ícone `>>` no menu radial são pulados (já treinando)
+### Fluxo recomendado
+
+1. `python -m src.cli --doctor` → corrija o que ele apontar
+2. `python -m src.cli --probe` → confira se a visão reconhece a tela
+3. Abra a GUI e selecione a farm
+4. Aba **Treino**: marque os 4 campos e um lugar vazio
+5. Aba **Construções**: marque a Prefeitura (e Academia/Hospital/Taverna se for usar)
+6. Aba **Coletas**: crie as filas
+7. Marque os módulos desejados e clique em **Iniciar**
 
 ---
 
 ## Templates
 
-Lista oficial: `src/assets/manifest.json`
+Os templates ficam em `src/assets/pt/` (jogo em português) ou `src/assets/en/`
+(inglês — **ainda vazio**, contribuições são bem-vindas).
 
-| Nome | Conteúdo |
-|------|----------|
-| `city_button` / `map_button` | Botões Cidade / Mapa |
-| `train_menu_*` | Hex de treino do menu do prédio |
-| `train_confirm` | Só a palavra TREINAR (sem timer) |
-| `train_speedup` | ACELERAR |
+**Críticos** (sem eles parte do HUD fica cega):
 
-Sem PNGs o bot ainda conecta e usa pontos marcados + layout 1280×720, mas o menu de treino fica bem menos confiável.
+| Template | Para que serve |
+|----------|----------------|
+| `close` | Fechar painéis/modais |
+| `confirm` | Confirmar diálogos |
+| `claim` | Reivindicar recompensas |
+| `upgrade` | Botão APRIMORAR |
+| `search` | Busca do mapa |
+| `gather` / `march` | Coletar e enviar marcha |
+| `alliance_help` | Ajuda de aliança |
+| `quest` | Missões |
+| `heal` | Hospital |
+| `map_button` / `city_button` | Navegação cidade↔mapa |
+
+**Opcionais por módulo:** `captcha`, `verify`, `verification`, `research`, `scout`,
+`explore`, `hospital_wounded`, `daily_quest`, `chapter_quest`, `vip_chest`,
+`tavern_chest`, `tavern_open`, `search_barbarian`.
+
+Para capturar: **Configuração → Capturar template** (ou `python -m src.cli --screenshot`
+e recorte no editor). Salve em `src/assets/<pt|en>/<nome>.png` na resolução do
+emulador (1280×720). Guia rápido: `src/assets/pt/LEIA-ME.txt`.
+
+> Sem template de verificação, o bot usa **OCR** para detectar a tela de captcha.
+> Com o template capturado a detecção fica mais rápida e confiável.
+
+---
+
+## CLI
+
+```bat
+python -m src.cli --doctor          :: checklist do primeiro uso
+python -m src.cli --doctor --quick  :: diagnóstico sem ADB/instâncias
+python -m src.cli --list            :: instâncias LDPlayer + online/offline
+python -m src.cli --start Farm_1     :: liga a instância e espera o ADB
+python -m src.cli --screenshot      :: captura a primeira instância online
+python -m src.cli --probe           :: teste seco: o que a visão enxerga (sem clicar)
+python -m src.cli --run Farm_1      :: roda o worker até IDLE (180s)
+```
 
 ---
 
 ## Configuração
 
-Arquivo gerado: `config.json` (não versionado). Exemplo legado: `config.example.json`.
-
-Principais chaves:
+O `config.json` é gerado automaticamente na primeira execução com os caminhos do
+LDPlayer. Chaves principais:
 
 ```json
 {
@@ -167,22 +159,59 @@ Principais chaves:
   "recommended_height": 720,
   "recommended_dpi": 240,
   "match_threshold": 0.82,
-  "tasks": { "train": true, "popups": true },
-  "modules": { "train": { "use_zoom": false } }
+  "tasks": { "popups": true, "train": true },
+  "modules": { "train": { "use_zoom": false }, "upgrade": { "use_zoom": true } }
 }
 ```
 
-Por instância (`leidian0`, …): pontos de prédios, campos de treino, `empty_click`, personagens, filas de coleta.
+Por instância (`leidian0`, …): pontos de prédios, campos de treino, `empty_click`,
+personagens, filas de coleta. Exemplo comentado: `config.example.json`.
+
+Se o ADB do LDPlayer usar outra porta, defina `adb_serial_overrides`:
+
+```json
+"adb_serial_overrides": { "leidian0": "127.0.0.1:5555" }
+```
 
 ---
 
 ## Arquitetura
 
 ```
-LDPlayer (ADB) → screenshot RGB → OpenCV / OCR → tarefas → tap (Win32 ou ADB)
+LDPlayer (ADB) → screenshot RGB → OpenCV / OCR → tarefas → tap (ADB ou Win32)
+                                      ▲                          │
+                                      └────── GUI (CustomTkinter) ─┘
 ```
 
-Cada instância roda num worker (thread). Prioridade aproximada: pop-ups → hospital → coleta cidade → upgrade/pesquisa/treino → rotinas → mapa.
+Cada instância roda em um worker (thread). Prioridade: **pop-ups/captcha →
+cidade (hospital, coleta, upgrade, pesquisa, treino, missões, VIP, aliança) →
+mapa (escoteiros, coletas, bárbaros)**.
+
+```
+main.py / run.bat     → sobe a GUI
+src/adb/              → LDPlayer, ADB, input Win32
+src/vision/           → matcher, OCR, detecção de captcha, visão por módulo
+src/tasks/            → uma task por módulo (BaseTask.can_run/run)
+src/engine/           → worker, módulos, personagens
+src/gui/              → CustomTkinter (assistente + abas)
+src/planner/          → tabela de pré-requisitos da Prefeitura
+src/doctor.py         → diagnóstico compartilhado (CLI + GUI)
+tests/                → testes unitários sem emulador
+```
+
+---
+
+## Desenvolvimento
+
+```bat
+python -m pip install -r requirements-dev.txt
+pytest
+ruff check src tests main.py
+```
+
+Os testes cobrem config, módulos, personagens, planner, matcher sintético,
+inventário de templates e detector de verificação — **sem emulador e sem Windows**.
+O CI roda os mesmos testes em Linux a cada push.
 
 ---
 
@@ -192,18 +221,18 @@ Cada instância roda num worker (thread). Prioridade aproximada: pop-ups → hos
 - Resolver captcha com serviço pago
 - Injeção no processo / bypass de anti-cheat
 - KvK, rallies e eventos complexos
-- Aba Paz / bárbaros (ainda placeholder na GUI)
+- Módulo "Paz" (ainda não implementado)
 
 ---
 
-## Estrutura do projeto
+## Solução de problemas
 
-```
-main.py / run.bat     → sobe a GUI
-src/adb/              → LDPlayer, ADB, input
-src/gui/              → CustomTkinter (assistente + módulos)
-src/tasks/            → popups, train, gather, upgrade, …
-src/vision/           → matcher, train_ui, OCR
-src/assets/pt|en/     → templates PNG
-logs/                 → console.log (ignorado no git)
-```
+| Sintoma | Causa provável | Ação |
+|---------|----------------|------|
+| `adb.exe não encontrado` | LDPlayer em outra pasta | O bot tenta detectar sozinho; se falhar, ajuste `ldplayer_path`/`adb_path` |
+| `instância offline` | ADB desligado no emulador | Nas configurações do LDPlayer, ative **ADB debug** (conexão local) |
+| `Nenhuma instância LDPlayer` | Emulador fechado ou sem instância | Abra o LDPlayer 9 e crie uma instância |
+| Templates não batem | Resolução diferente de 1280×720 | **Ajustar 1280×720** na GUI |
+| `RoK não instalado` | Pacote ausente na instância | Instale pela Play Store do emulador |
+| Bot não pausa no captcha | Sem template e OCR desligado | Instale o Tesseract ou capture `captcha` |
+| Cliques deslocados | Escala DPI do Windows | A GUI já tenta `SetProcessDpiAwareness`; rode em 100% |

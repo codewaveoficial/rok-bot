@@ -9,7 +9,6 @@ from src.gui import theme as T
 from src.adb.bluestacks import (
     BlueStacksInstance,
     InstanceProbe,
-    adb_path_from_config,
     launch_instance,
     open_multi_instance_manager,
     parse_emulator_instances,
@@ -137,7 +136,7 @@ class InstanceManagerFrame(ctk.CTkFrame):
             probes = probe_all_instances(instances, adb) if instances else []
             self.after(0, lambda: self._apply_probes(probes))
         except Exception as exc:
-            self.after(0, lambda: self._scan_failed(str(exc)))
+            self.after(0, lambda exc=exc: self._scan_failed(str(exc)))
 
     def _scan_failed(self, message: str) -> None:
         self._scan_busy = False

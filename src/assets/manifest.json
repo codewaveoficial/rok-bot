@@ -7,8 +7,53 @@
       "train_menu_stable",
       "train_menu_siege",
       "train_confirm",
-      "train_speedup"
+      "train_speedup",
+      "train_tier_t1",
+      "train_tier_t2",
+      "train_tier_t3",
+      "train_tier_t4",
+      "train_tier_t5"
+    ],
+    "gather": [
+      "search_lupa",
+      "search_buscar",
+      "search_food",
+      "search_wood",
+      "search_stone",
+      "search_gold",
+      "search_plus",
+      "search_minus",
+      "reunir",
+      "gather",
+      "march"
+    ],
+    "critical_hud": [
+      "close",
+      "confirm",
+      "claim",
+      "upgrade",
+      "search",
+      "alliance_help",
+      "quest",
+      "heal"
+    ],
+    "verification": ["captcha", "verify", "verification"],
+    "optional": [
+      "research",
+      "scout",
+      "explore",
+      "hospital_wounded",
+      "daily_quest",
+      "chapter_quest",
+      "vip_chest",
+      "tavern_chest",
+      "tavern_open",
+      "search_barbarian"
     ]
   },
-  "how_to_capture": "Na GUI use Capturar template com a cidade SEM zoom (mesmo zoom do módulo Treino). Recorte e salve em src/assets/<pt|en>/<nome>.png na resolução do emulador (1280x720)."
+  "languages": {
+    "pt": "Templates em português (24 PNGs).",
+    "en": "Pasta ainda sem PNGs — contribuições bem-vindas."
+  },
+  "how_to_capture": "Na GUI use Configuração → Capturar template (ou 'Teste seco' para conferir o que a visão enxerga). Recorte e salve em src/assets/<pt|en>/<nome>.png na resolução do emulador (1280x720). O inventário completo está em src/vision/inventory.py."
 }
