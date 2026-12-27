@@ -41,6 +41,22 @@ def test_migrate_clamps_threshold_and_sets_version() -> None:
     assert out["min_delay_ms"] >= 0
 
 
+def test_hibernate_minutes_default_and_clamp() -> None:
+    assert DEFAULTS["gather_hibernate_minutes"] == 10.0
+    cfg = {"config_version": 2, "gather_hibernate_minutes": 9999}
+    out = migrate_config(cfg)
+    assert out["gather_hibernate_minutes"] == 720.0
+    cfg = {"config_version": 2, "gather_hibernate_minutes": -3}
+    out = migrate_config(cfg)
+    assert out["gather_hibernate_minutes"] == 0.0
+    cfg = {"config_version": 2, "gather_hibernate_minutes": "abc"}
+    out = migrate_config(cfg)
+    assert out["gather_hibernate_minutes"] == 10.0
+    cfg = {"config_version": 2, "gather_hibernate_minutes": 0}
+    out = migrate_config(cfg)
+    assert out["gather_hibernate_minutes"] == 0.0
+
+
 def test_validate_config_reports_missing_adb(tmp_path: Path) -> None:
     cfg = dict(DEFAULTS)
     cfg["adb_path"] = str(tmp_path / "nao-existe.exe")

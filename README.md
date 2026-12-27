@@ -51,7 +51,7 @@ os templates não batem.
 | Módulo | Status | Como funciona | Pré-requisito |
 |--------|--------|---------------|---------------|
 | **Treino** | ✅ Pronto | Templates + pontos marcados; seleciona tier T1–T5 | Marcar 4 campos na aba Treino |
-| **Coletas (mapa)** | ✅ Pronto | Cidade → mapa → lupa → recurso → zera o nível e sobe até o escolhido → BUSCAR → marcha; se não houver campo no nível, tenta os níveis abaixo | Filas na aba Coletas + templates |
+| **Coletas (mapa)** | ✅ Pronto | Cidade → mapa → lupa → recurso → zera o nível e sobe até o escolhido → BUSCAR → marcha; se não houver campo no nível, tenta os níveis abaixo. Ao terminar, volta à cidade e **hiberna** pelo tempo configurado | Recursos marcados na aba Coletas + templates |
 | **Coleta na cidade** | ✅ Pronto | Bolhas de recurso por cor | — |
 | **Aliança (ajuda)** | ✅ Pronto | Badge de ajuda por cor | — |
 | **Pop-ups** | ✅ Pronto | Fecha X por **forma** (cinza/branco/dourado/vermelho), cor ou template; reconhece popup de evento/loja | `close` opcional |
@@ -102,23 +102,27 @@ estado global (OpenCV, OCR/tesseract, caches, GIL) entre os workers.
 Visual de aplicativo moderno (tema escuro, sidebar de navegação, cartões e
 console ao vivo). Assistente em 3 passos: **Instâncias → Jogo → Bot**.
 
-No passo **Bot**, a **Central de controle** mostra:
+No passo **Bot** (botão **Ir para o Bot →** no topo ou **Próximo →** duas vezes),
+escolha a **FARM** no menu do topo e use as **abas principais**:
+**Central · Treino · Construções · Coletas · Configuração**.
 
-- **Próximo passo** dinâmico: o que falta para o bot ficar pronto (ou "Tudo pronto — clique em ▶▶ Iniciar todas")
-- **▶▶ Iniciar todas** (um processo por instância habilitada), **▶ Só esta** e **■ Parar**
-- **✨ Ativar recomendados**: liga em um clique os módulos seguros (Pop-ups, Coleta cidade, Aliança) e os que já têm pré-requisitos (Treino se há campos/templates, Coletas se há filas)
-- **Farm**: selecione a instância/configuração de conta
-- **Módulos**: cards com status (Pronto/Parcial/Incompleto) de todos os módulos (Treino, Construções, Coletas, Hospital, Missões, VIP, Aliança, Pesquisa, Escoteiros, Bárbaros, Pop-ups)
+- **Central** — **Central de controle** e **Módulos**:
+  - **Próximo passo** dinâmico: o que falta para o bot ficar pronto (ou "Tudo pronto — clique em ▶▶ Iniciar todas")
+  - **▶▶ Iniciar todas** (um processo por instância habilitada), **▶ Só esta** e **■ Parar**
+  - **✨ Ativar recomendados**: liga em um clique os módulos seguros (Pop-ups, Coleta cidade, Aliança) e os que já têm pré-requisitos (Treino se há campos/templates, Coletas se há recursos marcados)
+  - **Módulos**: cards com status (Pronto/Parcial/Incompleto) de todos os módulos (Treino, Construções, Coletas, Hospital, Missões, VIP, Aliança, Pesquisa, Escoteiros, Bárbaros, Pop-ups)
+  - **Pronto para rodar**: valida os pré-requisitos dos módulos ativos (farm selecionada, campos de treino, recursos de coleta, templates…) com ✔/⚠/✖. O botão **Verificar** escreve as pendências no console
+- **Treino** — marcar os 4 campos, lugar vazio, tier por prédio, calibrar ícones T1–T5
+- **Construções** — marcar Prefeitura, Academia, Hospital, Taverna, Campo de escoteiros etc.
+- **Coletas** — marque **quais recursos** coletar (Comida, Madeira, Pedra, Ouro), o nível de cada um e os **minutos de hibernação** após a coleta
+- **Configuração** — Testar ADB, Ajustar 1280×720, Capturar template, Diagnóstico, Teste seco, Acordar tela
 - Atalho **Ir para o Bot →** no topo, para pular os passos já configurados
-- **Abas**:
-  - **Treino** — marcar os 4 campos, lugar vazio, tier por prédio, calibrar ícones T1–T5
-  - **Construções** — marcar Prefeitura, Academia, Hospital, Taverna, Campo de escoteiros etc.
-  - **Coletas** — filas de coleta (recurso + nível)
-  - **Configuração** — Testar ADB, Ajustar 1280×720, Capturar template, Diagnóstico, Teste seco, Acordar tela
-- **Pronto para rodar**: painel que valida os pré-requisitos dos módulos ativos
-  (farm selecionada, campos de treino, filas de coleta, templates…) com ✔/⚠/✖.
-  O botão **Verificar** escreve as pendências no console.
 - **Console ao vivo**: cada tap, status e erro — com nível, cor e filtro (veja abaixo)
+
+> **Onde ficam as coletas?** Passo **Bot** → aba **Coletas** (no topo, ao lado de
+> Treino/Construções/Configuração). A janela se ajusta à tela e o campo de
+> hibernação aparece logo abaixo de Comida/Madeira/Pedra/Ouro. Em telas muito
+> baixas, a aba rola internamente.
 
 ### Console e diagnóstico de falhas
 
@@ -154,10 +158,23 @@ Cada linha do console recebe um nível automático e um ícone:
 3. Abra a GUI e selecione a farm
 4. Aba **Treino**: marque os 4 campos e um lugar vazio
 5. Aba **Construções**: marque a Prefeitura (e Academia/Hospital/Taverna se for usar)
-6. Aba **Coletas**: crie as filas (recurso + nível de 1 a 12). O bot zera o nível
-   antes de subir até o escolhido e, se não houver campo naquele nível, tenta os
-   níveis abaixo até o 1.
+6. Aba **Coletas**: marque um ou mais **recursos** (Comida/Madeira/Pedra/Ouro) e o
+   nível de cada um (1 a 12). O bot zera o nível antes de subir até o escolhido e,
+   se não houver campo naquele nível, tenta os níveis abaixo até o 1. Defina
+   também os **minutos de hibernação** após a coleta (0 = desligado).
 7. Marque os módulos desejados e clique em **Iniciar**
+
+### Hibernação após a coleta
+
+Depois que a coleta envia as marchas e o bot volta para a cidade, ele dorme pelos
+minutos configurados no campo **"Hibernar por ___ minutos"** (aba **Coletas**),
+sem tocar no emulador, e só então retoma os ciclos. O valor fica em
+`gather_hibernate_minutes` no `config.json` (padrão **10**; `0` desliga; máximo
+720). A hibernação só é ativada quando a coleta envia pelo menos uma marcha — se
+falhar (sem tropas, sem campo etc.) o bot tenta de novo no ciclo seguinte. O
+botão **Parar** interrompe a hibernação na hora. O valor é lido quando o worker
+inicia: depois de mudar o campo, clique em **Parar** e **Iniciar** novamente para
+valer no ciclo seguinte.
 
 ---
 
@@ -276,6 +293,7 @@ LDPlayer. Chaves principais:
   "recommended_height": 720,
   "recommended_dpi": 240,
   "match_threshold": 0.82,
+  "gather_hibernate_minutes": 10,
   "tasks": { "popups": true, "train": true },
   "modules": { "train": { "use_zoom": false }, "upgrade": { "use_zoom": true } }
 }
@@ -388,6 +406,7 @@ Checklist para entregar a um amigo/cliente:
 | Janelas do ADB piscando ao rodar o `.exe` | Subprocessos sem `CREATE_NO_WINDOW` | Corrigido: todos os subprocessos (ADB, ldconsole, workers e OCR) rodam escondidos |
 | Treino "roda duas vezes" e depois vai para a coleta | Não é treino duplicado: o ciclo seguinte reabre os 4 campos só para confirmar "já treinando" (`ícone >>`) | Agora o Treino tem **cooldown de 180s** (`task_cooldowns_s` no config) e o "desmarcar" checa a seleção só perto do campo — o 2º ciclo não reabre os campos e a coleta roda em seguida |
 | REUNIR não reconhecido / BUSCAR retry clica errado | `find_search_buscar` (cor) pegava o botão **REUNIR** em ~0.68w como se fosse BUSCAR (faixa antiga até 0.70w); o retry abria "Novas tropas" e o REUNIR sumia | Corrigido: BUSCAR só é aceito na faixa central (0.38–0.62w). Pós-BUSCAR o bot vai direto ao REUNIR por template (validado ao vivo: score 0.81 em 931,478) e envia a marcha |
+| Quero escolher os recursos coletados / pausar após coletar | Antes a aba Coletas tinha 5 "filas" genéricas e não havia pausa pós-coleta | Agora a aba **Coletas** tem um cartão por recurso (Comida/Madeira/Pedra/Ouro) com nível 1–12 e o campo **Hibernar por ___ minutos** (`gather_hibernate_minutes`, padrão 10, 0 desliga). O worker volta à cidade e dorme o tempo configurado antes de retomar |
 | Instância some da lista | `ldconsole` ainda inicializando | Clique **Atualizar status**; o bot também tenta `list2` e `list` e lê `vms/config` |
 | Porta ADB diferente | Instância customizada | Use `adb_serial_overrides` no `config.json` |
 | `Nenhuma instância LDPlayer` | Emulador fechado ou sem instância | Abra o LDPlayer 9 e crie uma instância |

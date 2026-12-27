@@ -91,8 +91,15 @@ class BotApp(ctk.CTk):
         ctk.set_default_color_theme("dark-blue")
         self.configure(fg_color=T.BG)
         self.title("RoK Bot — Centro de Controle")
-        self.geometry("1420x880")
-        self.minsize(1140, 740)
+        # Janela cabe na tela (inclusive atrás da barra de tarefas) e centralizada.
+        sw = self.winfo_screenwidth()
+        sh = self.winfo_screenheight()
+        win_w = min(1420, max(1000, sw - 40))
+        win_h = min(880, max(660, sh - 80))
+        pos_x = max(0, (sw - win_w) // 2)
+        pos_y = max(0, min(10, sh - win_h - 80))
+        self.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
+        self.minsize(min(1140, win_w), min(700, win_h))
         try:
             from src.paths import ASSETS
 
@@ -365,9 +372,70 @@ class BotApp(ctk.CTk):
         self._refresh_readiness()
 
     def _build_bot_tab(self, parent) -> None:
-        """Etapa Bot: central de controle, módulos, prontidão e abas de configuração."""
-        hero = C.card(parent, fg_color=T.SURFACE)
-        hero.pack(fill="x", padx=10, pady=(10, 6))
+        """Etapa Bot: barra de farm + abas (Central, Treino, Construções, Coletas, Configuração)."""
+        # ---- barra de farm: fica visível em todas as abas ----
+        farm_bar = ctk.CTkFrame(parent, fg_color="transparent")
+        farm_bar.pack(fill="x", padx=14, pady=(10, 2))
+        ctk.CTkLabel(
+            farm_bar,
+            text="FARM",
+            font=ctk.CTkFont(family=T.FONT_UI, size=11, weight="bold"),
+            text_color=T.GOLD,
+        ).pack(side="left", padx=(0, 8))
+        self.farm_var = ctk.StringVar(value="—")
+        self._farm_label_to_name: dict[str, str] = {}
+        self.farm_menu = ctk.CTkOptionMenu(
+            farm_bar,
+            values=["—"],
+            variable=self.farm_var,
+            command=self._on_farm_menu_changed,
+            width=210,
+            height=32,
+            fg_color=T.SURFACE_3,
+            button_color=T.SURFACE_HOVER,
+            button_hover_color=T.BORDER,
+            dropdown_fg_color=T.SURFACE_2,
+            dropdown_hover_color=T.SURFACE_3,
+            corner_radius=8,
+            font=ctk.CTkFont(family=T.FONT_UI, size=13, weight="bold"),
+        )
+        self.farm_menu.pack(side="left")
+        self.farm_info = ctk.CTkLabel(
+            farm_bar,
+            text="",
+            text_color=T.MUTED,
+            font=ctk.CTkFont(family=T.FONT_UI, size=12),
+            anchor="w",
+        )
+        self.farm_info.pack(side="left", padx=(12, 0))
+
+        # ---- abas principais do Bot: cada uma usa a altura toda da janela ----
+        self.bot_tabs = ctk.CTkTabview(
+            parent,
+            fg_color=T.SURFACE_2,
+            segmented_button_fg_color=T.SURFACE_3,
+            segmented_button_selected_color=T.PRIMARY,
+            segmented_button_selected_hover_color=T.PRIMARY_HOVER,
+            segmented_button_unselected_color=T.SURFACE_3,
+            segmented_button_unselected_hover_color=T.SURFACE_HOVER,
+            text_color=T.TEXT,
+            corner_radius=14,
+            border_width=1,
+            border_color=T.BORDER,
+        )
+        self.bot_tabs.pack(fill="both", expand=True, padx=10, pady=(6, 8))
+        tab_home = self.bot_tabs.add("Central")
+        tab_train = self.bot_tabs.add("Treino")
+        tab_buildings = self.bot_tabs.add("Construções")
+        tab_gather = self.bot_tabs.add("Coletas")
+        tab_config = self.bot_tabs.add("Configuração")
+        self.bot_tabs.set("Central")
+
+        center_wrap = ctk.CTkScrollableFrame(tab_home, fg_color="transparent")
+        center_wrap.pack(fill="both", expand=True)
+
+        hero = C.card(center_wrap, fg_color=T.SURFACE)
+        hero.pack(fill="x", padx=2, pady=(2, 6))
 
         head = ctk.CTkFrame(hero, fg_color="transparent")
         head.pack(fill="x", padx=18, pady=(16, 2))
@@ -425,8 +493,8 @@ class BotApp(ctk.CTk):
         self.rec_btn.pack(side="right")
 
         # ---- módulos ----
-        modules_wrap = C.soft_card(parent)
-        modules_wrap.pack(fill="x", padx=10, pady=(0, 6))
+        modules_wrap = C.soft_card(center_wrap)
+        modules_wrap.pack(fill="x", padx=2, pady=(0, 6))
         mhead = ctk.CTkFrame(modules_wrap, fg_color="transparent")
         mhead.pack(fill="x", padx=16, pady=(12, 2))
         ctk.CTkLabel(
@@ -444,6 +512,8 @@ class BotApp(ctk.CTk):
 
         modules = ctk.CTkFrame(modules_wrap, fg_color="transparent")
         modules.pack(fill="x", padx=14, pady=(6, 12))
+        self._modules_frame = modules
+        self._module_cards: list[ctk.CTkFrame] = []
 
         # Cards dinâmicos: qualquer módulo novo em MODULES aparece aqui.
         from src.engine.modules import MODULES
@@ -453,7 +523,9 @@ class BotApp(ctk.CTk):
         status_colors = {"pronto": T.GREEN, "parcial": T.AMBER, "incompleto": T.RED}
         status_text = {"pronto": "Pronto", "parcial": "Parcial", "incompleto": "Incompleto"}
         row: ctk.CTkFrame | None = None
-        per_row = 3
+        # 2 colunas: com 3 o 3º cartão era cortado na largura padrão da janela
+        # (o painel de módulos agora divide a largura com o console).
+        per_row = 2
         for idx, mod in enumerate(MODULES):
             if idx % per_row == 0:
                 row = ctk.CTkFrame(modules, fg_color="transparent")
@@ -476,6 +548,7 @@ class BotApp(ctk.CTk):
                 border_color=T.BORDER_SOFT,
             )
             card.pack(side="left", fill="x", expand=True, padx=(0, 6))
+            self._module_cards.append(card)
             top = ctk.CTkFrame(card, fg_color="transparent")
             top.pack(fill="x", padx=10, pady=(9, 0))
             box = ctk.CTkCheckBox(
@@ -499,7 +572,7 @@ class BotApp(ctk.CTk):
                 text=mod.description,
                 text_color=T.MUTED,
                 font=ctk.CTkFont(family=T.FONT_UI, size=11),
-                wraplength=170,
+                wraplength=230,
                 justify="left",
                 anchor="w",
             ).pack(anchor="w", padx=10, pady=(3, 9))
@@ -510,48 +583,6 @@ class BotApp(ctk.CTk):
 
         self.readiness_panel = ReadinessPanel(modules_wrap, on_recheck=self._recheck_readiness)
         self.readiness_panel.pack(fill="x", padx=14, pady=(0, 12))
-
-        # ---- farm + abas ----
-        body = ctk.CTkFrame(parent, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
-        body.grid_columnconfigure(0, weight=1)
-        body.grid_columnconfigure(1, weight=3)
-        body.grid_rowconfigure(0, weight=1)
-
-        self.instance_frame = ctk.CTkScrollableFrame(
-            body,
-            label_text="Farm",
-            fg_color=T.SURFACE_2,
-            corner_radius=14,
-            border_width=1,
-            border_color=T.BORDER,
-            label_fg_color=T.SURFACE_3,
-            label_text_color=T.GOLD,
-        )
-        self.instance_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 6), pady=0)
-
-        right = ctk.CTkFrame(body, fg_color="transparent")
-        right.grid(row=0, column=1, sticky="nsew", padx=(6, 0), pady=0)
-
-        self.bot_tabs = ctk.CTkTabview(
-            right,
-            fg_color=T.SURFACE_2,
-            segmented_button_fg_color=T.SURFACE_3,
-            segmented_button_selected_color=T.PRIMARY,
-            segmented_button_selected_hover_color=T.PRIMARY_HOVER,
-            segmented_button_unselected_color=T.SURFACE_3,
-            segmented_button_unselected_hover_color=T.SURFACE_HOVER,
-            text_color=T.TEXT,
-            corner_radius=14,
-            border_width=1,
-            border_color=T.BORDER,
-        )
-        self.bot_tabs.pack(fill="both", expand=True)
-        tab_train = self.bot_tabs.add("Treino")
-        tab_buildings = self.bot_tabs.add("Construções")
-        tab_gather = self.bot_tabs.add("Coletas")
-        tab_config = self.bot_tabs.add("Configuração")
-        self.bot_tabs.set("Treino")
 
         self._build_train_module(tab_train)
         self._build_buildings_module(tab_buildings)
@@ -811,11 +842,12 @@ class BotApp(ctk.CTk):
         ).pack(anchor="w")
 
     def _build_gather_module(self, parent) -> None:
-        """Aba Coletas: 5 filas (recurso + nível), persistidas por farm."""
+        """Aba Coletas: recursos (Comida/Madeira/Pedra/Ouro), nível e hibernação."""
         from src.vision.gather_ui import (
             GATHER_RESOURCE_LABELS,
             GATHER_RESOURCES,
             normalize_gather_queues,
+            resource_selection,
         )
 
         wrap = ctk.CTkScrollableFrame(parent, fg_color="transparent")
@@ -824,88 +856,139 @@ class BotApp(ctk.CTk):
         C.module_header(
             wrap,
             "Coletas no mapa",
-            "Até 5 filas. Fluxo: cidade → mapa → lupa → recurso → nível → BUSCAR → marcha. "
-            "Se não houver campo no nível pedido, o bot tenta os níveis abaixo.",
-            badge="5 filas",
+            None,
+            badge="Recursos",
             badge_color=T.BLUE,
         )
 
-        res_labels = [GATHER_RESOURCE_LABELS[r] for r in GATHER_RESOURCES]
         self._gather_res_by_label = {GATHER_RESOURCE_LABELS[r]: r for r in GATHER_RESOURCES}
         self.gather_rows = []  # type: ignore[attr-defined]
         self._suppress_gather_persist = False
+        self._suppress_hibernate_persist = False
         self._gather_ui_farm: str | None = None
 
+        # ---------------------------------------------------------- recursos
+        res_card = C.card(wrap, fg_color=T.SURFACE_2, corner_radius=14)
+        res_card.pack(fill="x", padx=6, pady=(0, 6))
+        res_inner = ctk.CTkFrame(res_card, fg_color="transparent")
+        res_inner.pack(fill="x", padx=14, pady=8)
+        C.section_title(
+            res_inner,
+            "Recursos que o bot vai coletar",
+            None,
+        ).pack(fill="x", anchor="w")
+
+        head = ctk.CTkFrame(res_inner, fg_color="transparent")
+        head.pack(fill="x", padx=6, pady=(8, 2))
+        head_font = ctk.CTkFont(family=T.FONT_UI, size=11, weight="bold")
+        ctk.CTkLabel(head, text="RECURSO", text_color=T.MUTED, font=head_font).pack(
+            side="left"
+        )
+        ctk.CTkLabel(head, text="NÍVEL", text_color=T.MUTED, font=head_font).pack(
+            side="left", padx=(168, 0)
+        )
+
         queues = normalize_gather_queues(self._gather_queues_source())
-        for i in range(5):
-            q = queues[i]
-            row = C.card(wrap, fg_color=T.SURFACE_2, corner_radius=12)
-            row.pack(fill="x", padx=6, pady=(0, 8))
-            inner = ctk.CTkFrame(row, fg_color="transparent")
-            inner.pack(fill="x", padx=12, pady=10)
-            enabled = ctk.BooleanVar(value=bool(q.get("enabled")))
+        selection = resource_selection(queues)
+        for res_key in GATHER_RESOURCES:
+            label = GATHER_RESOURCE_LABELS.get(res_key, res_key)
+            item = selection.get(res_key, {"enabled": False, "level": 1})
+            row = ctk.CTkFrame(res_inner, fg_color=T.SURFACE_3, corner_radius=10)
+            row.pack(fill="x", padx=4, pady=2)
+            enabled = ctk.BooleanVar(value=bool(item.get("enabled")))
             ctk.CTkCheckBox(
-                inner,
-                text=f"Fila {i + 1}",
+                row,
+                text=label,
                 variable=enabled,
-                width=90,
+                width=152,
                 command=self._on_gather_queue_changed,
                 fg_color=T.GREEN,
                 hover_color=T.GREEN_DARK,
                 border_color=T.BORDER,
                 text_color=T.TEXT,
                 font=ctk.CTkFont(family=T.FONT_UI, size=13, weight="bold"),
-            ).pack(side="left")
-            res_key = str(q.get("resource", "food"))
-            res_label = GATHER_RESOURCE_LABELS.get(res_key, "Comida")
-            res_var = ctk.StringVar(value=res_label)
-            res_menu = ctk.CTkOptionMenu(
-                inner,
-                values=res_labels,
-                variable=res_var,
-                width=120,
-                height=30,
-                command=lambda _v: self._on_gather_queue_changed(),
-                fg_color=T.SURFACE_3,
-                button_color=T.SURFACE_HOVER,
-                button_hover_color=T.BORDER,
-                dropdown_fg_color=T.SURFACE_2,
-                dropdown_hover_color=T.SURFACE_3,
-                corner_radius=8,
-            )
-            res_menu.pack(side="left", padx=(10, 8))
-            ctk.CTkLabel(inner, text="Nível", text_color=T.MUTED).pack(side="left")
-            lvl = max(1, min(12, int(q.get("level", 1))))
+            ).pack(side="left", padx=(12, 8), pady=7)
+            ctk.CTkLabel(row, text="Nível", text_color=T.MUTED).pack(side="left")
+            lvl = max(1, min(12, int(item.get("level", 1))))
             lvl_var = ctk.StringVar(value=str(lvl))
             lvl_menu = ctk.CTkOptionMenu(
-                inner,
+                row,
                 values=[str(n) for n in range(1, 13)],
                 variable=lvl_var,
-                width=70,
+                width=72,
                 height=30,
                 command=lambda _v: self._on_gather_queue_changed(),
-                fg_color=T.SURFACE_3,
+                fg_color=T.SURFACE_2,
                 button_color=T.SURFACE_HOVER,
                 button_hover_color=T.BORDER,
                 dropdown_fg_color=T.SURFACE_2,
                 dropdown_hover_color=T.SURFACE_3,
                 corner_radius=8,
             )
-            lvl_menu.pack(side="left", padx=(6, 0))
+            lvl_menu.pack(side="left", padx=(8, 0))
             self.gather_rows.append(
                 {
                     "enabled": enabled,
-                    "resource": res_var,
+                    "resource_key": res_key,
                     "level": lvl_var,
-                    "res_menu": res_menu,
                     "lvl_menu": lvl_menu,
                 }
             )
 
         self.gather_status = ctk.CTkLabel(
-            wrap, text="", text_color=T.DIM, anchor="w", wraplength=540, justify="left"
+            res_inner,
+            text="",
+            text_color=T.DIM,
+            anchor="w",
+            wraplength=540,
+            justify="left",
         )
-        self.gather_status.pack(anchor="w", padx=6, pady=(8, 6))
+        self.gather_status.pack(anchor="w", padx=4, pady=(6, 2))
+
+        # ------------------------------------------------------- hibernação
+        hib_card = C.card(wrap, fg_color=T.SURFACE_2, corner_radius=14)
+        hib_card.pack(fill="x", padx=6, pady=(0, 6))
+        hib_inner = ctk.CTkFrame(hib_card, fg_color="transparent")
+        hib_inner.pack(fill="x", padx=14, pady=8)
+        C.section_title(
+            hib_inner,
+            "Hibernação após a coleta",
+            "Depois de coletar e voltar à cidade, o bot dorme estes minutos. "
+            "Use 0 para desligar.",
+        ).pack(fill="x", anchor="w")
+
+        hib_row = ctk.CTkFrame(hib_inner, fg_color="transparent")
+        hib_row.pack(fill="x", padx=4, pady=(8, 2))
+        ctk.CTkLabel(
+            hib_row,
+            text="Hibernar por",
+            text_color=T.TEXT_SOFT,
+            font=ctk.CTkFont(family=T.FONT_UI, size=13, weight="bold"),
+        ).pack(side="left")
+        self.hibernate_minutes = ctk.StringVar(value="10")
+        self.hibernate_entry = ctk.CTkEntry(
+            hib_row,
+            textvariable=self.hibernate_minutes,
+            width=76,
+            height=32,
+            justify="center",
+            font=ctk.CTkFont(family=T.FONT_UI, size=14, weight="bold"),
+        )
+        self.hibernate_entry.pack(side="left", padx=(10, 8))
+        ctk.CTkLabel(hib_row, text="minutos", text_color=T.MUTED).pack(side="left")
+        self.hibernate_entry.bind("<FocusOut>", self._on_hibernate_focus_out)
+        self.hibernate_entry.bind("<Return>", self._on_hibernate_focus_out)
+        self.hibernate_minutes.trace_add("write", self._on_hibernate_var_changed)
+        self.hibernate_hint = ctk.CTkLabel(
+            hib_inner,
+            text="",
+            text_color=T.MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=560,
+        )
+        self.hibernate_hint.pack(anchor="w", padx=4, pady=(6, 0))
+
         self._refresh_gather_panel()
 
     def _gather_queues_source(self) -> Any:
@@ -920,30 +1003,28 @@ class BotApp(ctk.CTk):
         )
 
     def _gather_queues_from_ui(self) -> list[dict[str, Any]]:
-        from src.vision.gather_ui import GATHER_RESOURCES, normalize_gather_queues
+        from src.vision.gather_ui import (
+            normalize_gather_queues,
+            queues_from_resource_selection,
+        )
 
         rows = getattr(self, "gather_rows", None) or []
         if not rows:
             return normalize_gather_queues(self._gather_queues_source())
-        label_map = getattr(self, "_gather_res_by_label", {}) or {}
-        raw: list[dict[str, Any]] = []
+        selection: dict[str, dict[str, Any]] = {}
         for row in rows:
-            label = str(row["resource"].get())
-            res = label_map.get(label, "food")
-            if res not in GATHER_RESOURCES:
-                res = "food"
+            res = row.get("resource_key")
+            if not res:
+                continue
             try:
                 lvl = int(row["level"].get())
             except (TypeError, ValueError):
                 lvl = 1
-            raw.append(
-                {
-                    "enabled": bool(row["enabled"].get()),
-                    "resource": res,
-                    "level": max(1, min(12, lvl)),
-                }
-            )
-        return normalize_gather_queues(raw)
+            selection[res] = {
+                "enabled": bool(row["enabled"].get()),
+                "level": max(1, min(12, lvl)),
+            }
+        return queues_from_resource_selection(selection)
 
     def _on_gather_queue_changed(self) -> None:
         if getattr(self, "_suppress_gather_persist", False):
@@ -997,22 +1078,18 @@ class BotApp(ctk.CTk):
         rows = getattr(self, "gather_rows", None)
         if not rows:
             return
-        from src.vision.gather_ui import GATHER_RESOURCE_LABELS, normalize_gather_queues
+        from src.vision.gather_ui import normalize_gather_queues, resource_selection
 
         self._reload_gather_queues_from_disk()
         queues = normalize_gather_queues(self._gather_queues_source())
+        selection = resource_selection(queues)
         self._suppress_gather_persist = True
         try:
-            for i, row in enumerate(rows):
-                q = queues[i]
-                row["enabled"].set(bool(q.get("enabled")))
-                res_label = GATHER_RESOURCE_LABELS.get(str(q.get("resource")), "Comida")
-                row["resource"].set(res_label)
-                try:
-                    row["res_menu"].set(res_label)
-                except Exception:
-                    pass
-                lvl = str(max(1, min(12, int(q.get("level", 1)))))
+            for row in rows:
+                res = row.get("resource_key")
+                item = selection.get(res, {"enabled": False, "level": 1})
+                row["enabled"].set(bool(item.get("enabled")))
+                lvl = str(max(1, min(12, int(item.get("level", 1)))))
                 row["level"].set(lvl)
                 try:
                     row["lvl_menu"].set(lvl)
@@ -1022,6 +1099,7 @@ class BotApp(ctk.CTk):
             self._gather_ui_farm = inst.name if inst else None
         finally:
             self._suppress_gather_persist = False
+        self._refresh_hibernate_ui()
         self._update_gather_status_label()
 
     def _update_gather_status_label(self) -> None:
@@ -1036,7 +1114,10 @@ class BotApp(ctk.CTk):
         name = inst.display_name if inst else "—"
         if not active:
             lbl.configure(
-                text=f"Farm: {name} — nenhuma fila ativa.",
+                text=(
+                    f"Farm: {name} — nenhum recurso marcado. "
+                    "Marque acima o que o bot deve coletar (ou a coleta não roda)."
+                ),
                 text_color=T.AMBER,
             )
             return
@@ -1045,7 +1126,125 @@ class BotApp(ctk.CTk):
             for q in active
         ]
         lbl.configure(
-            text=f"Farm: {name} — {len(active)}/5 ativas ({', '.join(parts)})",
+            text=f"Farm: {name} — coletando {len(active)} recurso(s): {', '.join(parts)}.",
+            text_color=T.GREEN,
+        )
+
+    # ----------------------------------------------------------- hibernação
+    def _saved_hibernate_minutes(self) -> float:
+        try:
+            value = float(self.config_data.get("gather_hibernate_minutes", 0) or 0)
+        except (TypeError, ValueError):
+            value = 0.0
+        return max(0.0, min(720.0, value))
+
+    @staticmethod
+    def _parse_hibernate_text(raw: Any) -> float | None:
+        text = str(raw or "").strip().replace(",", ".")
+        if not text:
+            return None
+        try:
+            value = float(text)
+        except ValueError:
+            return None
+        return max(0.0, min(720.0, value))
+
+    def _hibernate_minutes_from_ui(self) -> float:
+        var = getattr(self, "hibernate_minutes", None)
+        if var is None:
+            return self._saved_hibernate_minutes()
+        parsed = self._parse_hibernate_text(var.get())
+        return self._saved_hibernate_minutes() if parsed is None else parsed
+
+    @staticmethod
+    def _format_hibernate(minutes: float) -> str:
+        whole = int(round(minutes))
+        if abs(minutes - whole) < 1e-9:
+            return str(whole)
+        return f"{minutes:g}".replace(".", ",")
+
+    def _apply_hibernate_minutes(self, value: float, *, save: bool) -> None:
+        from src.config import save_config as _save
+
+        value = max(0.0, min(720.0, float(value)))
+        try:
+            old = float(self.config_data.get("gather_hibernate_minutes", 0) or 0)
+        except (TypeError, ValueError):
+            old = 0.0
+        self.config_data["gather_hibernate_minutes"] = value
+        if save and abs(old - value) > 1e-9:
+            _save(self.config_data)
+        self._update_hibernate_hint()
+
+    def _on_hibernate_var_changed(self, *_args) -> None:
+        if getattr(self, "_suppress_hibernate_persist", False):
+            return
+        var = getattr(self, "hibernate_minutes", None)
+        if var is None:
+            return
+        parsed = self._parse_hibernate_text(var.get())
+        if parsed is None:
+            # Campo vazio ou texto inválido durante a digitação: só avisa.
+            self._update_hibernate_hint(draft_invalid=True)
+            return
+        self._apply_hibernate_minutes(parsed, save=True)
+
+    def _on_hibernate_focus_out(self, _event=None) -> None:
+        var = getattr(self, "hibernate_minutes", None)
+        if var is None:
+            return
+        parsed = self._parse_hibernate_text(var.get())
+        if parsed is None:
+            parsed = self._saved_hibernate_minutes()
+        self._suppress_hibernate_persist = True
+        try:
+            var.set(self._format_hibernate(parsed))
+        finally:
+            self._suppress_hibernate_persist = False
+        self._apply_hibernate_minutes(parsed, save=True)
+
+    def _refresh_hibernate_ui(self) -> None:
+        var = getattr(self, "hibernate_minutes", None)
+        if var is None:
+            return
+        minutes = self._saved_hibernate_minutes()
+        self._suppress_hibernate_persist = True
+        try:
+            var.set(self._format_hibernate(minutes))
+        finally:
+            self._suppress_hibernate_persist = False
+        self._update_hibernate_hint()
+
+    def _update_hibernate_hint(self, *, draft_invalid: bool = False) -> None:
+        import time as _time
+
+        lbl = getattr(self, "hibernate_hint", None)
+        if lbl is None:
+            return
+        if draft_invalid:
+            lbl.configure(
+                text="Digite os minutos de hibernação (0 = desligado, máximo 720).",
+                text_color=T.AMBER,
+            )
+            return
+        minutes = self._hibernate_minutes_from_ui()
+        if minutes <= 0:
+            lbl.configure(
+                text=(
+                    "Desligado — após a coleta o bot volta à cidade e segue em "
+                    "ciclo contínuo."
+                ),
+                text_color=T.MUTED,
+            )
+            return
+        resume = _time.strftime(
+            "%H:%M", _time.localtime(_time.time() + minutes * 60.0)
+        )
+        lbl.configure(
+            text=(
+                "Ligado — após a coleta o bot volta à cidade e hiberna por "
+                f"{self._format_hibernate(minutes)} min (retomaria às {resume})."
+            ),
             text_color=T.GREEN,
         )
 
@@ -1504,29 +1703,26 @@ class BotApp(ctk.CTk):
         return self.instances[0] if self.instances else None
 
     def refresh_instances(self) -> None:
-        if not hasattr(self, "instance_frame"):
+        if not hasattr(self, "farm_menu"):
             return
-        for child in self.instance_frame.winfo_children():
-            child.destroy()
         self.instance_enabled.clear()
         self.instances = parse_emulator_instances(self.config_data)
         stored = self.config_data.setdefault("instances", {})
+        label_to_name: dict[str, str] = {}
         if not self.instances:
-            ctk.CTkLabel(self.instance_frame, text="Nenhuma instância LDPlayer encontrada").pack(
-                anchor="w", padx=8
-            )
+            self._farm_label_to_name = {}
+            try:
+                self.farm_menu.configure(values=["—"])
+                self.farm_var.set("—")
+                self.farm_info.configure(text="Nenhuma instância LDPlayer encontrada")
+            except Exception:
+                pass
             return
-        ctk.CTkLabel(
-            self.instance_frame,
-            text="Selecione a farm (ex.: Farm_1) para marcar treino.",
-            text_color=T.MUTED,
-            wraplength=280,
-        ).pack(anchor="w", padx=8, pady=(4, 8))
         if not self.selected_name.get() or not any(
             i.name == self.selected_name.get() for i in self.instances
         ):
             self.selected_name.set(self.instances[0].name)
-        warnings = []
+        labels: list[str] = []
         for inst in self.instances:
             stored.setdefault(
                 inst.name,
@@ -1544,22 +1740,31 @@ class BotApp(ctk.CTk):
             ensure_characters(stored[inst.name])
             var = ctk.BooleanVar(value=bool(stored[inst.name].get("enabled", True)))
             self.instance_enabled[inst.name] = var
-            row = ctk.CTkFrame(self.instance_frame, fg_color="transparent")
-            row.pack(fill="x", padx=4, pady=4)
-            ctk.CTkRadioButton(
-                row,
-                text=f"{stored[inst.name].get('label', inst.display_name)}",
-                variable=self.selected_name,
-                value=inst.name,
-                command=self._on_select_instance,
-            ).pack(side="left", padx=(0, 8))
-            ctk.CTkLabel(
-                self.instance_frame,
-                text=f"  {inst.serial} | {inst.resolution_label}",
-                text_color=T.MUTED,
-            ).pack(anchor="w", padx=26)
-            if not inst.is_landscape:
-                warnings.append(inst.display_name)
+            label = str(stored[inst.name].get("label", inst.display_name))
+            display = label
+            if display in label_to_name:
+                display = f"{label} ({inst.name})"
+            suffix = 2
+            base = display
+            while display in label_to_name:
+                display = f"{base} #{suffix}"
+                suffix += 1
+            label_to_name[display] = inst.name
+            labels.append(display)
+        self._farm_label_to_name = label_to_name
+        names_to_label = {name: label for label, name in label_to_name.items()}
+        current = self.selected_name.get()
+        try:
+            self.farm_menu.configure(values=labels)
+            self.farm_var.set(names_to_label.get(current, labels[0]))
+        except Exception:
+            pass
+        cur_inst = self.selected_instance()
+        if cur_inst is not None:
+            self.farm_info.configure(
+                text=f"{cur_inst.name} · {cur_inst.serial} · {cur_inst.resolution_label}"
+            )
+        warnings = [i.display_name for i in self.instances if not i.is_landscape]
         rec_w = self.config_data.get("recommended_width", 1280)
         rec_h = self.config_data.get("recommended_height", 720)
         if warnings:
@@ -1568,10 +1773,20 @@ class BotApp(ctk.CTk):
             )
         else:
             self.warn_label.configure(
-                text=f"Resolução OK ({rec_w}x{rec_h}). Selecione a conta no Bot."
+                text=f"Resolução OK ({rec_w}x{rec_h}). Escolha a farm no topo do Bot."
             )
         self._sync_config()
         self._refresh_buildings_panel()
+        self._on_select_instance()
+
+    def _on_farm_menu_changed(self, label: str) -> None:
+        """Troca a farm selecionada pelo menu do topo (vale para todas as abas)."""
+        name = (getattr(self, "_farm_label_to_name", {}) or {}).get(label)
+        if not name:
+            return
+        if self.selected_name.get() == name:
+            return
+        self.selected_name.set(name)
         self._on_select_instance()
 
     def _on_select_instance(self) -> None:
@@ -1581,6 +1796,13 @@ class BotApp(ctk.CTk):
         bucket = (self.config_data.get("instances") or {}).get(inst.name) or {}
         ensure_characters(bucket)
         char = active_character(bucket)
+        if hasattr(self, "farm_info"):
+            try:
+                self.farm_info.configure(
+                    text=f"{inst.name} · {inst.serial} · {inst.resolution_label}"
+                )
+            except Exception:
+                pass
         if hasattr(self, "ch_var"):
             self.ch_var.set(str(int(char.get("city_hall", bucket.get("city_hall", 1)))))
         self.append_log("app", f"Conta selecionada: {inst.name}")
@@ -1811,6 +2033,11 @@ class BotApp(ctk.CTk):
             bucket["city_hall"] = ch
         if selected and hasattr(self, "gather_rows"):
             self._persist_gather_queues()
+        if hasattr(self, "hibernate_minutes"):
+            parsed = self._parse_hibernate_text(self.hibernate_minutes.get())
+            if parsed is None:
+                parsed = self._saved_hibernate_minutes()
+            self._apply_hibernate_minutes(parsed, save=False)
         self._persist_module_flags()
         self._persist_train_tiers()
         save_config(self.config_data)

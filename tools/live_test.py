@@ -27,6 +27,12 @@ def main() -> int:
     ap.add_argument("--seconds", type=float, default=60.0)
     ap.add_argument("--instance", default=None)
     ap.add_argument("--dump-stack", action="store_true", help="despeja stack se travar")
+    ap.add_argument(
+        "--hibernate",
+        type=float,
+        default=None,
+        help="minutos de hibernação após a coleta (só neste teste; não altera config)",
+    )
     args = ap.parse_args()
 
     config = load_config()
@@ -36,6 +42,8 @@ def main() -> int:
     config["loop_sleep_s"] = 1.5
     config["min_delay_ms"] = 250
     config["max_delay_ms"] = 500
+    if args.hibernate is not None:
+        config["gather_hibernate_minutes"] = max(0.0, min(720.0, args.hibernate))
     enabled = {t.strip() for t in args.tasks.split(",") if t.strip()}
     for k in list((config.get("tasks") or {}).keys()):
         config["tasks"][k] = k in enabled
@@ -54,6 +62,7 @@ def main() -> int:
             if i.name == args.instance or i.display_name == args.instance:
                 target = i
     print(f"[harness] instância={target.name} ({target.display_name}) tasks={sorted(enabled)}")
+    print(f"[harness] hibernação={config.get('gather_hibernate_minutes')} min")
     print(f"[harness] serial={target.serial}")
 
     stop = threading.Event()

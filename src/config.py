@@ -52,6 +52,9 @@ DEFAULTS: dict[str, Any] = {
     "adb_boot_timeout_s": 90,
     "idle_after_cycles": 2,
     "idle_sleep_s": 45,
+    # Hibernação após a coleta: depois de enviar as marchas e voltar para a
+    # cidade, o bot dorme N minutos antes de rodar de novo. 0 = desligado.
+    "gather_hibernate_minutes": 10.0,
     "aggressive_close": True,
     "input_backend": "win32",
     "city_zoom_out": True,
@@ -145,6 +148,11 @@ def migrate_config(config: dict[str, Any]) -> dict[str, Any]:
         config["idle_sleep_s"] = max(1.0, float(config.get("idle_sleep_s", 45)))
     except (TypeError, ValueError):
         config["idle_sleep_s"] = 45.0
+    try:
+        hib = float(config.get("gather_hibernate_minutes", 10.0) or 0)
+    except (TypeError, ValueError):
+        hib = 10.0
+    config["gather_hibernate_minutes"] = max(0.0, min(720.0, hib))
     return config
 
 

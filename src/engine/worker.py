@@ -74,6 +74,9 @@ class InstanceWorker(threading.Thread):
         self._idle_announced = False
         self._blocked_logged: dict[str, str] = {}
         self._task_next_run: dict[str, float] = {}
+        # Hibernação pós-coleta: instante (monotonic) em que o bot acorda.
+        self._hibernate_until = 0.0
+        self._hibernate_requested = False
 
     def _task_cooldown(self, task_name: str) -> float:
         """Segundos de espera antes de repetir uma task cara (configurável)."""
@@ -87,6 +90,56 @@ class InstanceWorker(threading.Thread):
 
     def _in_cooldown(self, task_name: str) -> bool:
         return time.monotonic() < self._task_next_run.get(task_name, 0.0)
+
+    def _hibernate_minutes(self) -> float:
+        """Minutos de hibernação após a coleta (0 = desligado; máx. 720)."""
+        raw = self.config.get("gather_hibernate_minutes", 0.0)
+        try:
+            return max(0.0, min(720.0, float(raw or 0)))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _hibernate_remaining(self) -> float:
+        """Segundos restantes de hibernação (0 = acordado)."""
+        if not self._hibernate_until:
+            return 0.0
+        return max(0.0, self._hibernate_until - time.monotonic())
+
+    def _hibernate_wait_step(self) -> bool:
+        """Um passo da hibernação. True = continua dormindo; False = acordou.
+
+        Espera em fatias de até 1s para o botão Parar interromper na hora.
+        """
+        if not self._hibernate_until:
+            return False
+        remaining = self._hibernate_until - time.monotonic()
+        if remaining > 0:
+            self.stop_event.wait(min(remaining, 1.0))
+            return True
+        self._hibernate_until = 0.0
+        self.idle_streak = 0
+        self._idle_announced = False
+        self.log("Hibernação concluída — retomando a automação.")
+        return False
+
+    def _start_hibernation(self, ctx: Any, minutes: float) -> str:
+        """Coloca o worker em hibernação; retorna o horário previsto de retomada."""
+        # Garante que a hibernação começa com a cidade na tela.
+        try:
+            shot = ctx.shot(refresh=True)
+            if not ctx.is_in_city(shot):
+                ctx.go_city()
+        except Exception as exc:
+            self.log(f"Hibernação: não confirmei a cidade ({exc}).")
+        self._hibernate_until = time.monotonic() + minutes * 60.0
+        self.idle_streak = 0
+        self._idle_announced = False
+        resume = time.strftime("%H:%M", time.localtime(time.time() + minutes * 60.0))
+        self.log(
+            "Coleta finalizada — de volta à cidade. "
+            f"Hibernando por {minutes:g} min (retomo às {resume})."
+        )
+        return resume
 
     def log(self, message: str) -> None:
         self.log_fn(self.instance.name, message)
@@ -218,6 +271,12 @@ class InstanceWorker(threading.Thread):
                 cd = self._task_cooldown(task.name)
                 if cd > 0:
                     self._task_next_run[task.name] = time.monotonic() + cd
+                if task.name == "gather" and did and self._hibernate_minutes() > 0:
+                    # Coleta concluiu (marcha enviada; GatherTask já voltou à
+                    # cidade): sinaliza a hibernação e não roda outras tasks de
+                    # mapa neste ciclo.
+                    self._hibernate_requested = True
+                    break
                 if task.name == "captcha":
                     break
             except CaptchaError:
@@ -367,6 +426,10 @@ class InstanceWorker(threading.Thread):
 
         while not self.stop_event.is_set():
             sleep_s = loop_sleep
+            # Hibernação pós-coleta: dorme sem tocar no emulador e acorda a
+            # cada 1s para que o botão Parar tenha efeito imediato.
+            if self._hibernate_until and self._hibernate_wait_step():
+                continue
             try:
                 if not device.is_online():
                     self.log("Instância offline. Tentando reconectar...")
@@ -440,6 +503,14 @@ class InstanceWorker(threading.Thread):
 
                 if getattr(ctx, "city_view_ready", False):
                     self.city_view_ready = True
+
+                if self._hibernate_requested:
+                    self._hibernate_requested = False
+                    minutes = self._hibernate_minutes()
+                    if minutes > 0:
+                        self._start_hibernation(ctx, minutes)
+                        self.stop_event.wait(loop_sleep)
+                        continue
 
                 if acted:
                     self.idle_streak = 0

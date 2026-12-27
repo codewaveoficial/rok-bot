@@ -388,6 +388,60 @@ def normalize_gather_queues(raw: Any) -> list[dict[str, Any]]:
     return out
 
 
+def resource_selection(raw: Any) -> dict[str, dict[str, Any]]:
+    """Agrega as 5 filas do config numa seleção por recurso (para a GUI).
+
+    A aba Coletas mostra um cartão por recurso (Comida/Madeira/Pedra/Ouro).
+    Configs antigas podiam ter o mesmo recurso em mais de uma fila; aqui
+    prevalece a primeira fila ATIVA daquele recurso ou, se nenhuma estiver
+    ativa, o nível da primeira ocorrência (para o nível não se perder ao
+    desmarcar).
+    """
+    queues = normalize_gather_queues(raw)
+    out: dict[str, dict[str, Any]] = {
+        res: {"enabled": False, "level": 1} for res in GATHER_RESOURCES
+    }
+    first_level: dict[str, int] = {}
+    for q in queues:
+        res = str(q.get("resource", "food"))
+        if res not in GATHER_RESOURCES:
+            res = "food"
+        level = max(1, min(12, int(q.get("level", 1) or 1)))
+        first_level.setdefault(res, level)
+        if q.get("enabled") and not out[res]["enabled"]:
+            out[res] = {"enabled": True, "level": level}
+    for res in GATHER_RESOURCES:
+        if not out[res]["enabled"]:
+            out[res]["level"] = first_level.get(res, 1)
+    return out
+
+
+def queues_from_resource_selection(selection: dict[str, Any]) -> list[dict[str, Any]]:
+    """Monta as 5 filas do worker a partir da seleção por recurso da GUI.
+
+    Ordem fixa Comida → Madeira → Pedra → Ouro (os ativos são executados nessa
+    ordem pelo GatherTask); a 5ª fila fica sobrando, desativada.
+    """
+    raw: list[dict[str, Any]] = []
+    for res in GATHER_RESOURCES:
+        item = selection.get(res) if isinstance(selection, dict) else None
+        if not isinstance(item, dict):
+            item = {}
+        try:
+            level = int(item.get("level", 1))
+        except (TypeError, ValueError):
+            level = 1
+        raw.append(
+            {
+                "enabled": bool(item.get("enabled", False)),
+                "resource": res,
+                "level": max(1, min(12, level)),
+            }
+        )
+    raw.append({"enabled": False, "resource": "food", "level": 1})
+    return normalize_gather_queues(raw)
+
+
 def levels_to_try(target: int) -> tuple[int, ...]:
     """Níveis a tentar, do pedido até o 1.
 

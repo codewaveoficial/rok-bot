@@ -61,12 +61,12 @@ class LogPanel(ctk.CTkFrame):
         ctk.CTkLabel(
             head,
             text="Console ao vivo",
-            font=ctk.CTkFont(family=T.FONT_UI, size=15, weight="bold"),
+            font=ctk.CTkFont(family=T.FONT_UI, size=14, weight="bold"),
             text_color=T.TEXT,
         ).pack(side="left")
         ctk.CTkLabel(
             head,
-            text="  ● ao vivo  ",
+            text="● ao vivo",
             font=ctk.CTkFont(family=T.FONT_UI, size=10, weight="bold"),
             text_color=T.GREEN,
             fg_color=T.tint(T.GREEN),
@@ -76,15 +76,15 @@ class LogPanel(ctk.CTkFrame):
         self.stats_label = ctk.CTkLabel(
             head,
             text="",
-            font=ctk.CTkFont(family=T.FONT_UI, size=11, weight="bold"),
+            font=ctk.CTkFont(family=T.FONT_UI, size=10, weight="bold"),
             text_color=T.MUTED,
         )
-        self.stats_label.pack(side="right", padx=(8, 4))
+        self.stats_label.pack(side="right", padx=(6, 2))
 
         ctk.CTkButton(
             head,
             text="Exportar",
-            width=72,
+            width=64,
             height=26,
             fg_color=T.SURFACE_3,
             hover_color=T.SURFACE_HOVER,
@@ -93,13 +93,13 @@ class LogPanel(ctk.CTkFrame):
             corner_radius=8,
             border_width=1,
             border_color=T.BORDER_SOFT,
-            font=ctk.CTkFont(family=T.FONT_UI, size=11, weight="bold"),
-        ).pack(side="right", padx=(0, 6))
+            font=ctk.CTkFont(family=T.FONT_UI, size=10, weight="bold"),
+        ).pack(side="right", padx=(0, 4))
 
         ctk.CTkButton(
             head,
             text="Limpar",
-            width=60,
+            width=52,
             height=26,
             fg_color=T.SURFACE_3,
             hover_color=T.SURFACE_HOVER,
@@ -108,8 +108,8 @@ class LogPanel(ctk.CTkFrame):
             corner_radius=8,
             border_width=1,
             border_color=T.BORDER_SOFT,
-            font=ctk.CTkFont(family=T.FONT_UI, size=11, weight="bold"),
-        ).pack(side="right", padx=(0, 6))
+            font=ctk.CTkFont(family=T.FONT_UI, size=10, weight="bold"),
+        ).pack(side="right", padx=(0, 4))
 
         # ---- filtros + busca ----
         tools = ctk.CTkFrame(self, fg_color="transparent")
@@ -137,8 +137,8 @@ class LogPanel(ctk.CTkFrame):
         ctk.CTkEntry(
             tools,
             textvariable=self.search_var,
-            placeholder_text="Filtrar por texto…",
-            width=190,
+            placeholder_text="Buscar…",
+            width=112,
             height=28,
             corner_radius=8,
             fg_color=T.SURFACE_3,
@@ -150,9 +150,9 @@ class LogPanel(ctk.CTkFrame):
             tools,
             text="0 linhas",
             text_color=T.DIM,
-            font=ctk.CTkFont(family=T.FONT_UI, size=11),
+            font=ctk.CTkFont(family=T.FONT_UI, size=10),
         )
-        self.count_label.pack(side="right", padx=(0, 10))
+        self.count_label.pack(side="right", padx=(0, 8))
 
         # ---- texto ----
         self.textbox = ctk.CTkTextbox(
