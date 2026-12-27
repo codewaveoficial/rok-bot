@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from src.proc import hidden_kwargs
+
 
 DEFAULT_LD_DIR = Path(r"C:\LDPlayer\LDPlayer9")
 DEFAULT_ADB = DEFAULT_LD_DIR / "adb.exe"
@@ -215,6 +217,7 @@ def _run_console_list(config: dict[str, Any] | None, command: str) -> str:
             check=False,
             encoding="utf-8",
             errors="ignore",
+            **hidden_kwargs(),
         )
     except Exception:
         return ""
@@ -314,6 +317,7 @@ def _run_console(config: dict[str, Any] | None, args: list[str], timeout: int = 
             check=False,
             encoding="utf-8",
             errors="ignore",
+            **hidden_kwargs(),
         )
     except Exception as exc:
         return str(exc)

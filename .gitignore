@@ -22,6 +22,8 @@ Thumbs.db
 reports/
 build/
 dist/
+dist_new/
+/RoKBot.exe
 *.spec.bak
 config.json.bak
 .acl-recovery/

@@ -89,6 +89,31 @@ class PopupTask(BaseTask):
                 return False
         except Exception:
             pass
+        # Convite de aliança ([Tag] + JUNTE-SE À ALIANÇA / Exibir) atrapalha o
+        # fluxo do mapa: fecha pelo X próprio antes de qualquer outra coisa.
+        try:
+            from src.vision.alliance_invite import find_invite_close, looks_like_alliance_invite
+
+            if looks_like_alliance_invite(screenshot):
+                invite_x = find_invite_close(screenshot)
+                if invite_x is not None:
+                    ctx.log(
+                        f"Convite de aliança aberto — fechando em "
+                        f"({invite_x[0]},{invite_x[1]})."
+                    )
+                    ctx.tap_xy(
+                        invite_x[0],
+                        invite_x[1],
+                        "fechar convite de aliança",
+                        ignore_hud_guard=True,
+                    )
+                    ctx.wait(0.5)
+                    shot = ctx.shot(refresh=True)
+                    if not looks_like_alliance_invite(shot):
+                        ctx.log("Convite de aliança fechado.")
+                        return True
+        except Exception:
+            pass
         # Popups de evento/loja (forja, oferta, loja): SOMENTE back do Android.
         # Não usar X/cor aqui — tocava em botões de compra de gemas no popup.
         try:

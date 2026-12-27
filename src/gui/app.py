@@ -90,51 +90,57 @@ class BotApp(ctk.CTk):
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("dark-blue")
         self.configure(fg_color=T.BG)
-        self.title("RoK Bot — LDPlayer")
-        self.geometry("1380x860")
-        self.minsize(1100, 720)
+        self.title("RoK Bot — Centro de Controle")
+        self.geometry("1420x880")
+        self.minsize(1140, 740)
+        try:
+            from src.paths import ASSETS
+
+            icon = ASSETS / "icon.ico"
+            if icon.exists():
+                self.iconbitmap(str(icon))
+        except Exception:
+            pass
         self._build()
         self.refresh_instances()
         self.append_log("app", "Interface pronta. Selecione a farm e marque o treino.")
 
     def _build(self) -> None:
         # ------------------------------------------------------------- sidebar
-        self.sidebar = ctk.CTkFrame(self, width=236, corner_radius=0, fg_color=T.SURFACE)
+        self.sidebar = ctk.CTkFrame(self, width=252, corner_radius=0, fg_color=T.SIDEBAR)
         self.sidebar.pack(side="left", fill="y")
         self.sidebar.pack_propagate(False)
 
+        # faixa de acento no topo
+        ctk.CTkFrame(self.sidebar, height=3, fg_color=T.PRIMARY).pack(fill="x")
+
         brand = ctk.CTkFrame(self.sidebar, fg_color="transparent")
-        brand.pack(fill="x", padx=18, pady=(20, 18))
-        ctk.CTkLabel(
-            brand,
-            text="R",
-            width=38,
-            height=38,
-            font=ctk.CTkFont(family=T.FONT_UI, size=20, weight="bold"),
-            text_color="#1a1206",
-            fg_color=T.GOLD,
-            corner_radius=12,
-        ).pack(side="left")
+        brand.pack(fill="x", padx=18, pady=(20, 14))
+        C.icon_tile(brand, "R", T.PRIMARY, size=42).pack(side="left")
         name_box = ctk.CTkFrame(brand, fg_color="transparent")
-        name_box.pack(side="left", padx=(10, 0))
+        name_box.pack(side="left", padx=(11, 0))
         ctk.CTkLabel(
             name_box,
-            text="ROK BOT",
-            font=ctk.CTkFont(family=T.FONT_UI, size=19, weight="bold"),
+            text="RoK Bot",
+            font=ctk.CTkFont(family=T.FONT_UI, size=20, weight="bold"),
             text_color=T.TEXT,
             anchor="w",
         ).pack(anchor="w")
         ctk.CTkLabel(
             name_box,
-            text="LDPlayer · automação",
+            text="Centro de controle",
             font=ctk.CTkFont(family=T.FONT_UI, size=11),
             text_color=T.MUTED,
             anchor="w",
         ).pack(anchor="w")
 
-        ctk.CTkFrame(self.sidebar, height=1, fg_color=T.BORDER).pack(
-            fill="x", padx=16, pady=(0, 12)
-        )
+        ctk.CTkLabel(
+            self.sidebar,
+            text="FLUXO DE CONFIGURAÇÃO",
+            font=ctk.CTkFont(family=T.FONT_UI, size=10, weight="bold"),
+            text_color=T.DIM,
+            anchor="w",
+        ).pack(fill="x", padx=22, pady=(4, 6))
 
         nav = ctk.CTkFrame(self.sidebar, fg_color="transparent")
         nav.pack(fill="x", padx=8)
@@ -151,33 +157,50 @@ class BotApp(ctk.CTk):
             self.nav_indicators.append(indicator)
             self.nav_badges.append(badge)
 
-        footer = ctk.CTkFrame(self.sidebar, fg_color="transparent")
-        footer.pack(side="bottom", fill="x", padx=18, pady=16)
+        # status do sistema (rodapé da sidebar)
+        footer = ctk.CTkFrame(
+            self.sidebar,
+            fg_color=T.SURFACE,
+            corner_radius=14,
+            border_width=1,
+            border_color=T.BORDER_SOFT,
+        )
+        footer.pack(side="bottom", fill="x", padx=14, pady=(0, 14))
+        frow = ctk.CTkFrame(footer, fg_color="transparent")
+        frow.pack(fill="x", padx=14, pady=(11, 2))
+        self.side_status_dot = ctk.CTkLabel(
+            frow,
+            text="●",
+            font=ctk.CTkFont(family=T.FONT_UI, size=12),
+            text_color=T.GREEN,
+        )
+        self.side_status_dot.pack(side="left")
+        self.side_status = ctk.CTkLabel(
+            frow,
+            text="Sistema pronto",
+            font=ctk.CTkFont(family=T.FONT_UI, size=12, weight="bold"),
+            text_color=T.TEXT,
+            anchor="w",
+        )
+        self.side_status.pack(side="left", padx=(6, 0))
         ctk.CTkLabel(
             footer,
-            text="v1.0 · RoK Bot",
+            text="v1.1 · Windows · LDPlayer 9",
             font=ctk.CTkFont(family=T.FONT_UI, size=11),
             text_color=T.DIM,
             anchor="w",
-        ).pack(anchor="w")
-        ctk.CTkLabel(
-            footer,
-            text="Windows · LDPlayer 9",
-            font=ctk.CTkFont(family=T.FONT_UI, size=11),
-            text_color=T.DIM,
-            anchor="w",
-        ).pack(anchor="w")
+        ).pack(fill="x", padx=14, pady=(0, 11))
 
         # ---------------------------------------------------------------- main
         main = ctk.CTkFrame(self, corner_radius=0, fg_color=T.BG)
         main.pack(side="left", fill="both", expand=True)
 
         topbar = ctk.CTkFrame(main, fg_color="transparent")
-        topbar.pack(fill="x", padx=22, pady=(18, 8))
+        topbar.pack(fill="x", padx=24, pady=(20, 8))
         self.step_title = ctk.CTkLabel(
             topbar,
             text="Instâncias",
-            font=ctk.CTkFont(family=T.FONT_UI, size=22, weight="bold"),
+            font=ctk.CTkFont(family=T.FONT_UI, size=24, weight="bold"),
             text_color=T.TEXT,
             anchor="w",
         )
@@ -189,21 +212,25 @@ class BotApp(ctk.CTk):
             text_color=T.MUTED,
             anchor="w",
         )
-        self.step_subtitle.pack(side="left", padx=(12, 0), pady=(9, 0))
-        self.status_pill = C.pill(topbar, "parado", T.BG, fg=T.DIM)
+        self.step_subtitle.pack(side="left", padx=(14, 0), pady=(10, 0))
+        self.status_pill = C.pill(topbar, "parado", T.MUTED)
         self.status_pill.pack(side="right", padx=(10, 0))
-        self.alert_pill = C.pill(topbar, "", T.RED, fg="#2a1215")
+        self.alert_pill = C.pill(topbar, "", T.RED, fg=T.tint(T.RED))
         self.alert_pill.configure(text="")
+        self.goto_bot_btn = C.subtle_button(
+            topbar, "Ir para o Bot  →", self._goto_bot, width=140, height=32
+        )
+        self.goto_bot_btn.pack(side="right", padx=(0, 6))
         self.step_progress = ctk.CTkProgressBar(
             topbar,
-            width=130,
+            width=120,
             height=6,
             corner_radius=3,
-            progress_color=T.GOLD,
+            progress_color=T.PRIMARY,
             fg_color=T.SURFACE_3,
         )
         self.step_progress.set(1 / 3)
-        self.step_progress.pack(side="right")
+        self.step_progress.pack(side="right", padx=(12, 0))
 
         self.warn_label = ctk.CTkLabel(
             main,
@@ -212,16 +239,16 @@ class BotApp(ctk.CTk):
             font=ctk.CTkFont(family=T.FONT_UI, size=12),
             anchor="w",
         )
-        self.warn_label.pack(fill="x", padx=22, pady=(0, 4))
+        self.warn_label.pack(fill="x", padx=24, pady=(0, 4))
 
         body = ctk.CTkFrame(main, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=22, pady=(0, 18))
+        body.pack(fill="both", expand=True, padx=24, pady=(0, 18))
         body.grid_columnconfigure(0, weight=3)
         body.grid_columnconfigure(1, weight=2)
         body.grid_rowconfigure(0, weight=1)
 
         left = ctk.CTkFrame(body, fg_color="transparent")
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
 
         self.content = C.card(left)
         self.content.pack(fill="both", expand=True)
@@ -278,17 +305,23 @@ class BotApp(ctk.CTk):
             badge = self.nav_badges[i]
             if i == self.wizard_step:
                 btn.configure(text_color=T.TEXT, fg_color=T.SURFACE_3)
-                indicator.configure(fg_color=T.GOLD)
-                badge.configure(text_color="#1a1206", fg_color=T.GOLD)
+                indicator.configure(fg_color=T.PRIMARY)
+                badge.configure(text_color="#FFFFFF", fg_color=T.PRIMARY)
             elif i < self.wizard_step:
-                btn.configure(text_color=T.GREEN, fg_color="transparent")
+                btn.configure(text_color=T.TEXT_SOFT, fg_color="transparent")
                 indicator.configure(fg_color=T.GREEN)
-                badge.configure(text_color=T.GREEN, fg_color=T.SURFACE_3)
+                badge.configure(text_color=T.GREEN, fg_color=T.tint(T.GREEN))
             else:
                 btn.configure(text_color=T.MUTED, fg_color="transparent")
                 indicator.configure(fg_color="transparent")
                 badge.configure(text_color=T.MUTED, fg_color=T.SURFACE_3)
         self.step_progress.set((self.wizard_step + 1) / 3.0)
+
+        if hasattr(self, "goto_bot_btn"):
+            if self.wizard_step >= 2:
+                self.goto_bot_btn.pack_forget()
+            else:
+                self.goto_bot_btn.pack(side="right", padx=(0, 6))
 
         self.back_btn.configure(state="normal" if self.wizard_step > 0 else "disabled")
         if self.wizard_step >= 2:
@@ -299,6 +332,11 @@ class BotApp(ctk.CTk):
             self._refresh_config_panel()
         else:
             self.next_btn.configure(state="normal", text="Próximo  →")
+
+    def _goto_bot(self) -> None:
+        """Atalho: pula direto para a etapa Bot (quando o setup já está OK)."""
+        self.refresh_instances()
+        self._show_wizard_step(2)
 
     def _wizard_back(self) -> None:
         if self.wizard_step > 0:
@@ -327,58 +365,95 @@ class BotApp(ctk.CTk):
         self._refresh_readiness()
 
     def _build_bot_tab(self, parent) -> None:
-        """Etapa Bot: controle, módulos, prontidão e abas de configuração."""
-        shared = C.card(parent, fg_color=T.SURFACE_2)
-        shared.pack(fill="x", padx=10, pady=(10, 6))
+        """Etapa Bot: central de controle, módulos, prontidão e abas de configuração."""
+        hero = C.card(parent, fg_color=T.SURFACE)
+        hero.pack(fill="x", padx=10, pady=(10, 6))
 
-        top = ctk.CTkFrame(shared, fg_color="transparent")
-        top.pack(fill="x", padx=16, pady=(14, 6))
+        head = ctk.CTkFrame(hero, fg_color="transparent")
+        head.pack(fill="x", padx=18, pady=(16, 2))
+        title_row = ctk.CTkFrame(head, fg_color="transparent")
+        title_row.pack(anchor="w")
         ctk.CTkLabel(
-            top,
-            text="Controle do bot",
-            font=ctk.CTkFont(family=T.FONT_UI, size=18, weight="bold"),
-            text_color=T.GOLD,
+            title_row,
+            text="Central de controle",
+            font=ctk.CTkFont(family=T.FONT_UI, size=20, weight="bold"),
+            text_color=T.TEXT,
         ).pack(side="left")
-        self.stop_btn = C.danger_button(top, "Parar", self.stop_bot, width=110)
-        self.stop_btn.configure(state="disabled")
-        self.stop_btn.pack(side="right", padx=(8, 0))
-        self.start_btn = C.primary_button(top, "▶  Iniciar", self.start_bot, width=150)
-        self.start_btn.pack(side="right")
-        # Multi-instância: um worker por instância habilitada
-        self.start_all_btn = C.primary_button(
-            top, "▶▶  Iniciar todas", self.start_all_bot, width=170
+        self.hero_badge = C.pill(title_row, "parado", T.MUTED)
+        self.hero_badge.pack(side="left", padx=(10, 0))
+        self.next_step_label = ctk.CTkLabel(
+            head,
+            text="",
+            font=ctk.CTkFont(family=T.FONT_UI, size=12),
+            text_color=T.MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=560,
         )
-        self.start_all_btn.pack(side="right", padx=(0, 6))
+        self.next_step_label.pack(anchor="w", pady=(6, 0))
 
+        actions = ctk.CTkFrame(hero, fg_color="transparent")
+        actions.pack(fill="x", padx=18, pady=(10, 2))
+        self.start_all_btn = C.success_button(
+            actions, "▶▶  Iniciar todas", self.start_all_bot, width=168, height=40
+        )
+        self.start_all_btn.pack(side="left")
+        self.start_btn = C.ghost_button(
+            actions, "▶  Só esta", self.start_bot, width=104, height=40
+        )
+        self.start_btn.pack(side="left", padx=(8, 0))
+        self.stop_btn = C.danger_button(actions, "■  Parar", self.stop_bot, width=100, height=40)
+        self.stop_btn.configure(state="disabled")
+        self.stop_btn.pack(side="left", padx=(8, 0))
+
+        hint_bar = ctk.CTkFrame(hero, fg_color="transparent")
+        hint_bar.pack(fill="x", padx=18, pady=(6, 14))
         ctk.CTkLabel(
-            shared,
-            text="1) Selecione a farm  ·  2) Marque prédios/treino  ·  3) Escolha os módulos  ·  4) Iniciar",
+            hint_bar,
+            text="1 · Farm     2 · Calibração     3 · Módulos     4 · Iniciar",
             text_color=T.MUTED,
             font=ctk.CTkFont(family=T.FONT_UI, size=12),
             anchor="w",
-        ).pack(fill="x", padx=16, pady=(0, 8))
+        ).pack(side="left")
+        self.rec_btn = C.subtle_button(
+            hint_bar,
+            "✨ Ativar recomendados",
+            self.enable_recommended_modules,
+            width=190,
+            height=30,
+        )
+        self.rec_btn.pack(side="right")
 
-        modules = ctk.CTkFrame(shared, fg_color="transparent")
-        modules.pack(fill="x", padx=16, pady=(0, 10))
+        # ---- módulos ----
+        modules_wrap = C.soft_card(parent)
+        modules_wrap.pack(fill="x", padx=10, pady=(0, 6))
+        mhead = ctk.CTkFrame(modules_wrap, fg_color="transparent")
+        mhead.pack(fill="x", padx=16, pady=(12, 2))
         ctk.CTkLabel(
-            modules,
-            text="Módulos:",
-            font=ctk.CTkFont(family=T.FONT_UI, weight="bold"),
+            mhead,
+            text="Módulos",
+            font=ctk.CTkFont(family=T.FONT_UI, size=14, weight="bold"),
             text_color=T.TEXT,
-        ).pack(anchor="w", pady=(0, 2))
+        ).pack(side="left")
+        ctk.CTkLabel(
+            mhead,
+            text="ligue o que o bot deve fazer — Pop-ups é sempre ativo",
+            font=ctk.CTkFont(family=T.FONT_UI, size=11),
+            text_color=T.MUTED,
+        ).pack(side="left", padx=(10, 0), pady=(2, 0))
+
+        modules = ctk.CTkFrame(modules_wrap, fg_color="transparent")
+        modules.pack(fill="x", padx=14, pady=(6, 12))
 
         # Cards dinâmicos: qualquer módulo novo em MODULES aparece aqui.
-        from src.engine.modules import MODULES, MODULE_STATUS_LABELS
+        from src.engine.modules import MODULES
 
         tasks_cfg = self.config_data.get("tasks") or {}
         self.module_vars: dict[str, ctk.BooleanVar] = {}
-        status_colors = {
-            "pronto": T.GREEN,
-            "parcial": T.AMBER,
-            "incompleto": T.RED,
-        }
+        status_colors = {"pronto": T.GREEN, "parcial": T.AMBER, "incompleto": T.RED}
+        status_text = {"pronto": "Pronto", "parcial": "Parcial", "incompleto": "Incompleto"}
         row: ctk.CTkFrame | None = None
-        per_row = 4
+        per_row = 3
         for idx, mod in enumerate(MODULES):
             if idx % per_row == 0:
                 row = ctk.CTkFrame(modules, fg_color="transparent")
@@ -393,46 +468,50 @@ class BotApp(ctk.CTk):
             elif mod.id == "upgrade":
                 self.module_upgrade = var
 
-            card = ctk.CTkFrame(row, fg_color=T.SURFACE_3, corner_radius=12)
+            card = ctk.CTkFrame(
+                row,
+                fg_color=T.SURFACE_3,
+                corner_radius=14,
+                border_width=1,
+                border_color=T.BORDER_SOFT,
+            )
             card.pack(side="left", fill="x", expand=True, padx=(0, 6))
             top = ctk.CTkFrame(card, fg_color="transparent")
-            top.pack(fill="x", padx=8, pady=(8, 0))
+            top.pack(fill="x", padx=10, pady=(9, 0))
             box = ctk.CTkCheckBox(
                 top,
                 text=mod.title,
                 variable=var,
                 command=self._on_modules_changed,
-                fg_color=T.GREEN,
-                hover_color=T.GREEN_DARK,
+                fg_color=T.PRIMARY,
+                hover_color=T.PRIMARY_HOVER,
                 border_color=T.BORDER,
                 text_color=T.TEXT,
                 font=ctk.CTkFont(family=T.FONT_UI, size=13, weight="bold"),
                 corner_radius=6,
             )
             box.pack(side="left")
-            ctk.CTkLabel(
-                top,
-                text=MODULE_STATUS_LABELS.get(mod.status, ""),
-                text_color=status_colors.get(mod.status, T.MUTED),
-                font=ctk.CTkFont(family=T.FONT_UI, size=11, weight="bold"),
+            C.pill(
+                top, status_text.get(mod.status, mod.status), status_colors.get(mod.status, T.MUTED)
             ).pack(side="right")
             ctk.CTkLabel(
                 card,
                 text=mod.description,
                 text_color=T.MUTED,
                 font=ctk.CTkFont(family=T.FONT_UI, size=11),
-                wraplength=180,
+                wraplength=170,
                 justify="left",
                 anchor="w",
-            ).pack(anchor="w", padx=8, pady=(2, 8))
+            ).pack(anchor="w", padx=10, pady=(3, 9))
             if mod.id == "popups":
                 # Pop-ups é obrigatório: o worker sempre roda essa task.
                 var.set(True)
                 box.configure(state="disabled")
 
-        self.readiness_panel = ReadinessPanel(shared, on_recheck=self._recheck_readiness)
-        self.readiness_panel.pack(fill="x", padx=16, pady=(0, 14))
+        self.readiness_panel = ReadinessPanel(modules_wrap, on_recheck=self._recheck_readiness)
+        self.readiness_panel.pack(fill="x", padx=14, pady=(0, 12))
 
+        # ---- farm + abas ----
         body = ctk.CTkFrame(parent, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
         body.grid_columnconfigure(0, weight=1)
@@ -443,7 +522,7 @@ class BotApp(ctk.CTk):
             body,
             label_text="Farm",
             fg_color=T.SURFACE_2,
-            corner_radius=12,
+            corner_radius=14,
             border_width=1,
             border_color=T.BORDER,
             label_fg_color=T.SURFACE_3,
@@ -458,12 +537,12 @@ class BotApp(ctk.CTk):
             right,
             fg_color=T.SURFACE_2,
             segmented_button_fg_color=T.SURFACE_3,
-            segmented_button_selected_color=T.GOLD,
-            segmented_button_selected_hover_color=T.GOLD_DIM,
+            segmented_button_selected_color=T.PRIMARY,
+            segmented_button_selected_hover_color=T.PRIMARY_HOVER,
             segmented_button_unselected_color=T.SURFACE_3,
             segmented_button_unselected_hover_color=T.SURFACE_HOVER,
             text_color=T.TEXT,
-            corner_radius=12,
+            corner_radius=14,
             border_width=1,
             border_color=T.BORDER,
         )
@@ -726,7 +805,7 @@ class BotApp(ctk.CTk):
         ctk.CTkLabel(
             wrap,
             text=message,
-            text_color="#9aa4b2",
+            text_color=T.MUTED,
             anchor="w",
             wraplength=520,
         ).pack(anchor="w")
@@ -1043,12 +1122,12 @@ class BotApp(ctk.CTk):
             text="Salvar CH",
             width=90,
             command=self._save_city_hall_level,
-            fg_color="#455a64",
+            fg_color=T.SURFACE_3,
         ).pack(side="left")
         ctk.CTkLabel(
             head,
             text="Marcar construções — módulo usa zoom (marque com zoom ligado).",
-            text_color="#9aa4b2",
+            text_color=T.MUTED,
             anchor="w",
         ).pack(fill="x", padx=4, pady=(0, 4))
 
@@ -1388,12 +1467,12 @@ class BotApp(ctk.CTk):
                 pt = points[name]
                 lbl.configure(
                     text=f"✓  {building_label(name)}  ({float(pt[0]):.3f}, {float(pt[1]):.3f})",
-                    text_color="#81c784",
+                    text_color=T.GREEN,
                 )
             else:
                 lbl.configure(
                     text=f"○  {building_label(name)}  — vazio",
-                    text_color="#9aa4b2",
+                    text_color=T.MUTED,
                 )
         total = len(BUILDINGS)
         inst = self.selected_instance()
@@ -1477,7 +1556,7 @@ class BotApp(ctk.CTk):
             ctk.CTkLabel(
                 self.instance_frame,
                 text=f"  {inst.serial} | {inst.resolution_label}",
-                text_color="#9aa4b2",
+                text_color=T.MUTED,
             ).pack(anchor="w", padx=26)
             if not inst.is_landscape:
                 warnings.append(inst.display_name)
@@ -1588,6 +1667,85 @@ class BotApp(ctk.CTk):
             return
         self._last_checks = checks
         panel.update_checks(checks)
+        self._update_next_step(checks)
+
+    def _update_next_step(self, checks) -> None:
+        """Atualiza a linha 'Próximo passo' do hero de controle."""
+        label = getattr(self, "next_step_label", None)
+        if label is None:
+            return
+        try:
+            inst = self.selected_instance()
+            if inst is None:
+                text, color = "Selecione uma farm na lista ao lado para começar.", T.AMBER
+            else:
+                errs = [c for c in checks if c.status == "err"]
+                warns = [c for c in checks if c.status == "warn"]
+                if errs:
+                    c = errs[0]
+                    text = f"Próximo passo: {c.label} — {c.detail}"
+                    color = T.AMBER
+                elif warns:
+                    c = warns[0]
+                    text = f"Quase pronto: {c.label} — {c.detail}"
+                    color = T.MUTED
+                else:
+                    text = f"Tudo pronto em {inst.display_name} — clique em ▶▶ Iniciar todas."
+                    color = T.GREEN
+        except Exception:
+            text, color = "", T.MUTED
+        try:
+            label.configure(text=text, text_color=color)
+        except Exception:
+            pass
+
+    def enable_recommended_modules(self) -> None:
+        """Um clique: liga os módulos seguros e os que já têm pré-requisitos prontos."""
+        from src.vision.gather_ui import enabled_gather_queues
+        from src.vision.matcher import TemplateMatcher
+
+        inst = self.selected_instance()
+        if inst is None:
+            self.append_log("app", "Selecione uma farm antes de ativar os módulos.")
+            return
+        points = self._building_points(inst)
+        bucket = (self.config_data.get("instances") or {}).get(inst.name) or {}
+        ensure_characters(bucket)
+        char = active_character(bucket)
+        queues = (
+            enabled_gather_queues(char)
+            or enabled_gather_queues(bucket)
+            or enabled_gather_queues(self.config_data)
+        )
+        matcher = TemplateMatcher(
+            str(self.config_data.get("game_language", "pt")),
+            float(self.config_data.get("match_threshold", 0.82)),
+        )
+        marked = sum(1 for n in TRAIN_BUILDINGS if _point_ok(points.get(n)))
+        train_tpl = all(
+            matcher.has_template(f"train_menu_{s}")
+            for s in ("barracks", "archery", "stable", "siege")
+        )
+        wants = {
+            "train": marked > 0 or train_tpl,
+            "gather": bool(queues),
+            "city_collect": True,
+            "alliance": True,
+        }
+        turned_on: list[str] = []
+        for mod_id, var in self.module_vars.items():
+            if mod_id == "popups":
+                var.set(True)
+                continue
+            if mod_id in wants:
+                var.set(bool(wants[mod_id]))
+                if wants[mod_id]:
+                    turned_on.append(mod_id)
+        self._on_modules_changed()
+        self.append_log(
+            "app",
+            "Módulos recomendados ativados: " + (", ".join(turned_on) or "nenhum"),
+        )
 
     def _recheck_readiness(self) -> None:
         """Botão 'Verificar': reavalia e escreve as pendências no console."""
@@ -2090,13 +2248,25 @@ class BotApp(ctk.CTk):
         threading.Thread(target=work, daemon=True).start()
 
     def _set_status_pill(self, running: bool) -> None:
-        pill = getattr(self, "status_pill", None)
-        if pill is None:
-            return
-        if running:
-            pill.configure(text="  rodando  ", fg_color=T.GREEN, text_color="#04110c")
-        else:
-            pill.configure(text="  parado  ", fg_color=T.DIM, text_color=T.BG)
+        for attr in ("status_pill", "hero_badge"):
+            pill = getattr(self, attr, None)
+            if pill is None:
+                continue
+            try:
+                if running:
+                    pill.configure(text="  rodando  ", fg_color=T.GREEN, text_color="#042A1C")
+                else:
+                    pill.configure(text="  parado  ", fg_color=T.tint(T.MUTED), text_color=T.MUTED)
+            except Exception:
+                pass
+        dot = getattr(self, "side_status_dot", None)
+        status = getattr(self, "side_status", None)
+        if dot is not None and status is not None:
+            try:
+                dot.configure(text_color=T.GREEN if running else T.MUTED)
+                status.configure(text="Bot rodando" if running else "Sistema pronto")
+            except Exception:
+                pass
 
     def _clear_log(self) -> None:
         panel = getattr(self, "log_panel", None)
@@ -2128,14 +2298,10 @@ class BotApp(ctk.CTk):
         run_flags: dict[str, bool] = {mod.task: True for mod in enabled_modules}
 
         # Validação por módulo: desliga só o que não tem pré-requisito nesta instância.
-        train_templates_ok = all(
-            matcher.has_template(f"train_menu_{suffix}")
-            for suffix in ("barracks", "archery", "stable", "siege")
-        )
-        if run_flags.get("train") and train_marked == 0 and not train_templates_ok:
+        if run_flags.get("train") and train_marked == 0:
             logs.append(
-                "Treino ativo, mas nenhum campo marcado — use a aba Treino "
-                "(ou capture os 4 templates train_menu_*)."
+                "Treino ativo, mas nenhum campo marcado — abra a aba Treino e "
+                "marque os 4 campos (Quartel, Arqueiros, Estábulo, Cerco)."
             )
             run_flags["train"] = False
         if run_flags.get("gather") and not queues:
@@ -2269,9 +2435,10 @@ class BotApp(ctk.CTk):
         """Multi-instância: um processo Python por instância (--serve <nome>)."""
         import os
         import subprocess
-        from pathlib import Path as _Path
 
         from src.cli import worker_command
+        from src.paths import ROOT as APP_ROOT
+        from src.proc import hidden_kwargs
 
         env = dict(os.environ)
         env["PYTHONIOENCODING"] = "utf-8"
@@ -2283,7 +2450,7 @@ class BotApp(ctk.CTk):
             try:
                 proc = subprocess.Popen(
                     cmd,
-                    cwd=str(_Path(__file__).resolve().parent.parent.parent),
+                    cwd=str(APP_ROOT),
                     env=env,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
@@ -2291,6 +2458,7 @@ class BotApp(ctk.CTk):
                     encoding="utf-8",
                     errors="replace",
                     bufsize=1,
+                    **hidden_kwargs(),
                 )
             except Exception as exc:
                 self.append_log(inst.name, f"Falha ao iniciar processo do worker: {exc}")
@@ -2375,10 +2543,10 @@ class MarkTrainTiersWindow(ctk.CTkToplevel):
         ctk.CTkLabel(
             tip,
             text="O painel TREINAMENTO deve estar aberto na captura. Clique em Reiniciar para recomeçar.",
-            text_color="#9aa4b2",
+            text_color=T.MUTED,
         ).pack(anchor="w", padx=10, pady=(0, 8))
         self.status = ctk.CTkLabel(
-            tip, text="Próximo: T1", text_color="#f0c36a", anchor="w"
+            tip, text="Próximo: T1", text_color=T.GOLD, anchor="w"
         )
         self.status.pack(fill="x", padx=10, pady=(0, 8))
         btns = ctk.CTkFrame(tip, fg_color="transparent")
@@ -2391,8 +2559,8 @@ class MarkTrainTiersWindow(ctk.CTkToplevel):
             text="Salvar",
             width=100,
             command=self._save,
-            fg_color="#2e7d32",
-            hover_color="#1b5e20",
+            fg_color=T.GREEN_DARK,
+            hover_color=T.GREEN,
         ).pack(side="left")
 
         from tkinter import Canvas
@@ -2521,9 +2689,9 @@ class MarkEmptyClickWindow(ctk.CTkToplevel):
         ctk.CTkLabel(
             tip,
             text="O bot usa este ponto para desmarcar o campo antes de ir ao próximo.",
-            text_color="#9aa4b2",
+            text_color=T.MUTED,
         ).pack(anchor="w", padx=10, pady=(0, 10))
-        self.status = ctk.CTkLabel(tip, text="", text_color="#f0c36a", anchor="w")
+        self.status = ctk.CTkLabel(tip, text="", text_color=T.GOLD, anchor="w")
         self.status.pack(fill="x", padx=10, pady=(0, 8))
 
         from tkinter import Canvas
@@ -2637,7 +2805,7 @@ class CalibrateWindow(ctk.CTkToplevel):
             text=tip,
             font=ctk.CTkFont(size=13, weight="bold"),
         ).pack(anchor="w", padx=8, pady=(8, 2))
-        self.status = ctk.CTkLabel(top, text="", text_color="#f0c36a", anchor="w")
+        self.status = ctk.CTkLabel(top, text="", text_color=T.GOLD, anchor="w")
         self.status.pack(fill="x", padx=8, pady=(0, 8))
 
         body = ctk.CTkFrame(self, fg_color="transparent")
@@ -2661,8 +2829,8 @@ class CalibrateWindow(ctk.CTkToplevel):
                 anchor="w",
                 height=28,
                 fg_color="transparent",
-                text_color="#cfd8dc",
-                hover_color="#37474f",
+                text_color=T.TEXT_SOFT,
+                hover_color=T.SURFACE_HOVER,
                 command=lambda n=name: self._select_building(n),
             )
             btn.pack(fill="x", pady=1)
@@ -2681,7 +2849,7 @@ class CalibrateWindow(ctk.CTkToplevel):
             text="Apagar selecionado",
             command=self._clear_selected,
             height=32,
-            fg_color="#5d4037",
+            fg_color=T.SURFACE_3,
         ).pack(fill="x", pady=2)
 
         canvas_wrap = ctk.CTkFrame(body)
@@ -2739,11 +2907,11 @@ class CalibrateWindow(ctk.CTkToplevel):
             done = _point_ok(points.get(name))
             btn.configure(text=self._list_text(name))
             if name == current:
-                btn.configure(fg_color="#1565c0", text_color="#ffffff")
+                btn.configure(fg_color=T.PRIMARY, text_color="#FFFFFF")
             elif done:
-                btn.configure(fg_color="#1b5e20", text_color="#c8e6c9")
+                btn.configure(fg_color=T.GREEN_DARK, text_color="#D7F5E6")
             else:
-                btn.configure(fg_color="transparent", text_color="#cfd8dc")
+                btn.configure(fg_color="transparent", text_color=T.TEXT_SOFT)
         zoom = (self.config_data.get("instances") or {}).get(self.instance.name, {}).get(
             "calibration_zoom"
         ) or {}
@@ -2782,7 +2950,7 @@ class CalibrateWindow(ctk.CTkToplevel):
                 continue
             x = float(pt[0]) * self.origin_w * self.scale
             y = float(pt[1]) * self.origin_h * self.scale
-            color = "#ff5252" if name == current else "#4caf50"
+            color = T.RED if name == current else T.GREEN
             self.canvas.create_oval(
                 x - 8, y - 8, x + 8, y + 8, outline=color, width=2, tags=("marker", name)
             )
@@ -2934,7 +3102,7 @@ class GatherQueuesWindow(ctk.CTkToplevel):
         ctk.CTkLabel(
             top,
             text="Se não achar o nível, o bot tenta 1 abaixo. Sem tropas/marcha, cancela o resto.",
-            text_color="#9aa4b2",
+            text_color=T.MUTED,
             anchor="w",
         ).pack(fill="x", padx=8, pady=(0, 8))
 
@@ -2978,7 +3146,7 @@ class GatherQueuesWindow(ctk.CTkToplevel):
             width=160,
             height=36,
             command=self._save,
-            fg_color="#2e7d32",
+            fg_color=T.GREEN_DARK,
             font=ctk.CTkFont(weight="bold"),
         ).pack(side="right", padx=4)
         ctk.CTkButton(
@@ -2987,9 +3155,9 @@ class GatherQueuesWindow(ctk.CTkToplevel):
             width=110,
             height=36,
             command=self.destroy,
-            fg_color="#455a64",
+            fg_color=T.SURFACE_3,
         ).pack(side="right", padx=4)
-        self.status = ctk.CTkLabel(foot, text="", text_color="#cfd8dc")
+        self.status = ctk.CTkLabel(foot, text="", text_color=T.TEXT_SOFT)
         self.status.pack(side="left", padx=4)
 
     def _queues_from_rows(self) -> list[dict[str, Any]]:

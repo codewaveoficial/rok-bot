@@ -107,7 +107,11 @@ def find_search_buscar(
             best = (cx, cy)
     if best is None:
         return None
-    if not (0.30 * w <= best[0] <= 0.70 * w):
+    # BUSCAR fica centralizado no painel (x≈0.50w). A faixa larga antiga
+    # (0.30–0.70w) pegava o botão REUNIR à direita (centro ~0.68w) depois que o
+    # painel fechava — o "BUSCAR retry via cor" clicava no REUNIR e o fluxo
+    # saía do roteiro (abria "Novas tropas" e não achava mais o REUNIR).
+    if not (0.38 * w <= best[0] <= 0.62 * w):
         return None
     if not (0.48 * h <= best[1] <= 0.86 * h):
         return None

@@ -167,16 +167,16 @@ class GameCheckFrame(ctk.CTkFrame):
             badge = ("● OFFLINE", T.RED)
             tip = "Inicie a instância no passo 1 e verifique de novo."
         elif item.installed:
-            badge = ("● RoK OK", "#81c784")
+            badge = ("● RoK OK", T.GREEN)
             tip = item.package or item.detail
         elif "indisponivel" in item.detail.lower() or "closed" in item.detail.lower():
-            badge = ("● ADB INSTÁVEL", "#ffb74d")
+            badge = ("● ADB INSTÁVEL", T.AMBER)
             tip = (
                 "Shell ADB falhou. Reinicie a instância no BlueStacks "
                 "e clique Verificar de novo."
             )
         else:
-            badge = ("● SEM JOGO", "#ffb74d")
+            badge = ("● SEM JOGO", T.AMBER)
             tip = item.detail
         ctk.CTkLabel(
             top, text=badge[0], text_color=badge[1], font=ctk.CTkFont(weight="bold")
@@ -184,5 +184,5 @@ class GameCheckFrame(ctk.CTkFrame):
 
         meta = ctk.CTkFrame(card, fg_color="transparent")
         meta.pack(fill="x", padx=14, pady=(0, 12))
-        ctk.CTkLabel(meta, text=inst.serial, text_color="#9aa4b2").pack(side="left", padx=(0, 16))
-        ctk.CTkLabel(meta, text=tip, text_color="#cfd8dc").pack(side="left")
+        ctk.CTkLabel(meta, text=inst.serial, text_color=T.MUTED).pack(side="left", padx=(0, 16))
+        ctk.CTkLabel(meta, text=tip, text_color=T.TEXT_SOFT).pack(side="left")

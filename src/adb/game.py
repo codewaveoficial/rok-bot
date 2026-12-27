@@ -5,6 +5,7 @@ import subprocess
 from dataclasses import dataclass
 
 from src.adb.bluestacks import BlueStacksInstance, InstanceProbe
+from src.proc import hidden_kwargs
 
 # Pacotes conhecidos do Rise of Kingdoms (Play / variantes)
 ROK_PACKAGES: tuple[str, ...] = (
@@ -30,6 +31,7 @@ def _adb(adb_path: str, args: list[str], timeout: int = 20) -> str:
         capture_output=True,
         timeout=timeout,
         check=False,
+        **hidden_kwargs(),
     )
     out = completed.stdout.decode("utf-8", errors="ignore")
     err = completed.stderr.decode("utf-8", errors="ignore")

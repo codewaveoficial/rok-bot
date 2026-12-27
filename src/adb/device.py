@@ -7,6 +7,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from src.proc import hidden_kwargs
+
 
 class AdbError(RuntimeError):
     pass
@@ -39,6 +41,7 @@ class AdbDevice:
                 capture_output=True,
                 timeout=self.timeout,
                 check=False,
+                **hidden_kwargs(),
             )
         except FileNotFoundError as exc:
             raise AdbError(f"ADB não encontrado: {self.adb_path}") from exc

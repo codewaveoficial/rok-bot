@@ -6,6 +6,8 @@ from typing import Any, Callable
 import customtkinter as ctk
 from PIL import Image, ImageTk
 
+from src.gui import theme as T
+
 from src.adb.bluestacks import BlueStacksInstance
 from src.adb.device import AdbDevice, AdbError
 from src.config import save_config
@@ -58,7 +60,7 @@ class CharactersWindow(ctk.CTkToplevel):
         ctk.CTkLabel(
             self,
             text="Cada linha = um personagem em um reino (mesmo login Google/Lilith).",
-            text_color="#9aa4b2",
+            text_color=T.MUTED,
         ).pack(anchor="w", padx=20)
 
         self.list_frame = ctk.CTkScrollableFrame(self, label_text="Personagens / reinos")
@@ -72,7 +74,7 @@ class CharactersWindow(ctk.CTkToplevel):
         ctk.CTkButton(buttons, text="Calibrar slot", command=self._calibrate_slot, width=120).pack(
             side="left", padx=4
         )
-        ctk.CTkButton(buttons, text="Salvar", command=self._save, fg_color="#2e7d32", width=100).pack(
+        ctk.CTkButton(buttons, text="Salvar", command=self._save, fg_color=T.GREEN_DARK, width=100).pack(
             side="right", padx=4
         )
 
@@ -109,11 +111,11 @@ class CharactersWindow(ctk.CTkToplevel):
 
         tap = char.get("tap_point")
         tap_txt = f"tap {tap[0]:.2f},{tap[1]:.2f}" if isinstance(tap, list) and len(tap) >= 2 else "tap: auto"
-        tap_label = ctk.CTkLabel(frame, text=tap_txt, text_color="#9aa4b2")
+        tap_label = ctk.CTkLabel(frame, text=tap_txt, text_color=T.MUTED)
         tap_label.grid(row=1, column=1, columnspan=3, sticky="w", padx=4)
 
         ctk.CTkButton(
-            frame, text="Remover", width=80, fg_color="#8b1e1e", command=lambda i=idx: self._remove(i)
+            frame, text="Remover", width=80, fg_color=T.RED_DARK, command=lambda i=idx: self._remove(i)
         ).grid(row=0, column=8, padx=6)
 
         self.rows.append(

@@ -40,6 +40,12 @@ CITY = {
 }
 MAP = {"scout", "gather", "barbarians"}
 # Map tasks sao caras; so apos cidade quieta por 1 ciclo completo.
+#
+# Cooldown por task cara: depois de rodar (com ou sem ação), espera N segundos
+# antes de rodar de novo. Sem isso o Treino reabria os 4 campos LOGO no ciclo
+# seguinte ao que já iniciou o treino (revalidação de ~2 min com "já treinando"),
+# antes de ir para a coleta. Pode ser sobrescrito em config["task_cooldowns_s"].
+DEFAULT_TASK_COOLDOWNS: dict[str, float] = {"train": 180.0}
 
 
 class InstanceWorker(threading.Thread):
@@ -67,6 +73,20 @@ class InstanceWorker(threading.Thread):
         self.switch_task = SwitchCharacterTask()
         self._idle_announced = False
         self._blocked_logged: dict[str, str] = {}
+        self._task_next_run: dict[str, float] = {}
+
+    def _task_cooldown(self, task_name: str) -> float:
+        """Segundos de espera antes de repetir uma task cara (configurável)."""
+        raw = self.config.get("task_cooldowns_s") or {}
+        default = DEFAULT_TASK_COOLDOWNS.get(task_name, 0.0)
+        try:
+            value = raw.get(task_name, default) if isinstance(raw, dict) else default
+            return max(0.0, float(value))
+        except (TypeError, ValueError):
+            return float(default)
+
+    def _in_cooldown(self, task_name: str) -> bool:
+        return time.monotonic() < self._task_next_run.get(task_name, 0.0)
 
     def log(self, message: str) -> None:
         self.log_fn(self.instance.name, message)
@@ -176,6 +196,8 @@ class InstanceWorker(threading.Thread):
         for task in tasks:
             if self.stop_event.is_set():
                 break
+            if self._in_cooldown(task.name):
+                continue
             try:
                 if task.name in CITY and not self._ensure_view_for_task(task, ctx):
                     self.log(f"… {task.title}: vista da cidade indisponível")
@@ -193,6 +215,9 @@ class InstanceWorker(threading.Thread):
                 acted = did or acted
                 if task.name in CITY and did:
                     city_acted = True
+                cd = self._task_cooldown(task.name)
+                if cd > 0:
+                    self._task_next_run[task.name] = time.monotonic() + cd
                 if task.name == "captcha":
                     break
             except CaptchaError:

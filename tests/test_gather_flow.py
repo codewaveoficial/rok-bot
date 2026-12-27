@@ -1,7 +1,13 @@
 from __future__ import annotations
 
+import numpy as np
+
 from src.tasks.gather import GatherTask
-from src.vision.gather_ui import levels_to_try, normalize_gather_queues
+from src.vision.gather_ui import (
+    find_search_buscar,
+    levels_to_try,
+    normalize_gather_queues,
+)
 
 
 def test_levels_to_try_falls_back_to_one() -> None:
@@ -21,3 +27,25 @@ def test_normalize_gather_queues_accepts_level_12() -> None:
 def test_minus_safety_covers_max_level() -> None:
     # O jogo vai até o nível 12: − precisa zerar a partir de qualquer nível.
     assert GatherTask._MINUS_SAFETY >= 12
+
+
+def test_find_search_buscar_ignores_reunir_on_right() -> None:
+    """Regressão: o botão REUNIR (azul, à direita) não pode ser confundido com BUSCAR.
+
+    No print real o REUNIR fica em ~(826..1036, 433..523). A ROI de BUSCAR vai
+    até 0.72w=921 e o recorte deixa o centroide em ~(873, 478) = 0.68w — que a
+    faixa antiga (até 0.70w) aceitava, fazendo o "BUSCAR retry via cor" clicar no
+    REUNIR e abrir "Novas tropas" (o fluxo saía do roteiro e não achava mais o
+    REUNIR).
+    """
+    shot = np.zeros((720, 1280, 3), dtype=np.uint8)
+    shot[440:500, 826:1036] = (50, 140, 230)
+    assert find_search_buscar(shot) is None
+
+
+def test_find_search_buscar_finds_centered_button() -> None:
+    shot = np.zeros((720, 1280, 3), dtype=np.uint8)
+    shot[458:518, 560:720] = (50, 140, 230)  # BUSCAR central ~ (640, 488)
+    pt = find_search_buscar(shot)
+    assert pt is not None
+    assert 600 <= pt[0] <= 690

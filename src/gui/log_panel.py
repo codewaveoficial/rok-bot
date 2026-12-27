@@ -61,9 +61,17 @@ class LogPanel(ctk.CTkFrame):
         ctk.CTkLabel(
             head,
             text="Console ao vivo",
-            font=ctk.CTkFont(family=T.FONT_UI, size=14, weight="bold"),
-            text_color=T.GOLD,
+            font=ctk.CTkFont(family=T.FONT_UI, size=15, weight="bold"),
+            text_color=T.TEXT,
         ).pack(side="left")
+        ctk.CTkLabel(
+            head,
+            text="  ● ao vivo  ",
+            font=ctk.CTkFont(family=T.FONT_UI, size=10, weight="bold"),
+            text_color=T.GREEN,
+            fg_color=T.tint(T.GREEN),
+            corner_radius=T.RADIUS_PILL,
+        ).pack(side="left", padx=(8, 0), pady=(1, 0))
 
         self.stats_label = ctk.CTkLabel(
             head,
@@ -83,6 +91,9 @@ class LogPanel(ctk.CTkFrame):
             text_color=T.MUTED,
             command=self.export,
             corner_radius=8,
+            border_width=1,
+            border_color=T.BORDER_SOFT,
+            font=ctk.CTkFont(family=T.FONT_UI, size=11, weight="bold"),
         ).pack(side="right", padx=(0, 6))
 
         ctk.CTkButton(
@@ -95,6 +106,9 @@ class LogPanel(ctk.CTkFrame):
             text_color=T.MUTED,
             command=self.clear,
             corner_radius=8,
+            border_width=1,
+            border_color=T.BORDER_SOFT,
+            font=ctk.CTkFont(family=T.FONT_UI, size=11, weight="bold"),
         ).pack(side="right", padx=(0, 6))
 
         # ---- filtros + busca ----
@@ -108,10 +122,10 @@ class LogPanel(ctk.CTkFrame):
             height=28,
             fg_color=T.SURFACE_3,
             unselected_color=T.SURFACE_3,
-            selected_color=T.GOLD,
-            selected_hover_color=T.GOLD_DIM,
+            selected_color=T.PRIMARY,
+            selected_hover_color=T.PRIMARY_HOVER,
             unselected_hover_color=T.SURFACE_HOVER,
-            text_color=T.MUTED,
+            text_color=T.TEXT,
             font=ctk.CTkFont(family=T.FONT_UI, size=12, weight="bold"),
             corner_radius=8,
         )
@@ -144,9 +158,10 @@ class LogPanel(ctk.CTkFrame):
         self.textbox = ctk.CTkTextbox(
             self,
             font=ctk.CTkFont(family=T.FONT_MONO, size=12),
-            fg_color="#070a0f",
+            fg_color="#070B12",
             text_color=T.TEXT,
-            border_width=0,
+            border_width=1,
+            border_color=T.BORDER_SOFT,
             corner_radius=12,
             wrap="word",
         )
@@ -155,8 +170,8 @@ class LogPanel(ctk.CTkFrame):
 
         try:
             tb = self.textbox._textbox  # noqa: SLF001
-            tb.tag_configure("err", foreground=T.RED, background="#2a1215")
-            tb.tag_configure("warn", foreground=T.AMBER, background="#241d0d")
+            tb.tag_configure("err", foreground=T.RED, background=T.tint(T.RED, 0.16))
+            tb.tag_configure("warn", foreground=T.AMBER, background=T.tint(T.AMBER, 0.14))
             tb.tag_configure("ok", foreground=T.GREEN)
             tb.tag_configure("info", foreground=T.BLUE)
             tb.tag_configure("gold", foreground=T.GOLD)

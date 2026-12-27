@@ -55,7 +55,13 @@ def find_invite_buttons(shot: np.ndarray) -> list[tuple[int, int, int, int]]:
 
 
 def looks_like_alliance_invite(shot: np.ndarray) -> bool:
-    """True quando há dois botões azuis lado a lado (convite de aliança)."""
+    """True quando há o par de botões do convite (lado a lado, colados).
+
+    No convite real "JUNTE-SE À ALIANÇA" e "Exibir" ficam na mesma linha,
+    **colados** (gap ~20px) e com a mesma altura. A cidade tem botões azuis
+    soltos (longe um do outro, alturas diferentes) — antes dois deles na mesma
+    faixa já marcavam a cidade como convite e bloqueavam o treino.
+    """
     btns = find_invite_buttons(shot)
     if len(btns) < 2:
         return False
@@ -69,7 +75,20 @@ def looks_like_alliance_invite(shot: np.ndarray) -> bool:
                 break
         else:
             rows.append([btn])
-    return any(len(row) >= 2 for row in rows)
+    for row in rows:
+        if len(row) < 2:
+            continue
+        ordered = sorted(row, key=lambda b: b[0])
+        for a, b in zip(ordered, ordered[1:]):
+            gap = b[0] - (a[0] + a[2])
+            if gap < 0 or gap > 80:
+                continue
+            if min(a[3], b[3]) < 30:
+                continue
+            if abs(a[3] - b[3]) > max(8, int(0.25 * min(a[3], b[3]))):
+                continue
+            return True
+    return False
 
 
 def find_invite_close(shot: np.ndarray) -> tuple[int, int] | None:

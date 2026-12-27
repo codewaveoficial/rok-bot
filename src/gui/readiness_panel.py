@@ -17,15 +17,15 @@ class ReadinessPanel(ctk.CTkFrame):
         super().__init__(
             master,
             fg_color=T.SURFACE_3,
-            corner_radius=12,
+            corner_radius=14,
             border_width=1,
-            border_color=T.BORDER,
+            border_color=T.BORDER_SOFT,
         )
         self._on_recheck = on_recheck
         self._rows: list[ctk.CTkFrame] = []
 
         head = ctk.CTkFrame(self, fg_color="transparent")
-        head.pack(fill="x", padx=12, pady=(10, 2))
+        head.pack(fill="x", padx=14, pady=(11, 4))
         ctk.CTkLabel(
             head,
             text="Pronto para rodar",
@@ -37,23 +37,26 @@ class ReadinessPanel(ctk.CTkFrame):
             head,
             text="",
             font=ctk.CTkFont(family=T.FONT_UI, size=11, weight="bold"),
-            text_color=T.DIM,
+            text_color=T.MUTED,
         )
         self.summary.pack(side="right", padx=(8, 0))
         ctk.CTkButton(
             head,
             text="Verificar",
             width=80,
-            height=24,
-            fg_color=T.BG,
+            height=26,
+            fg_color=T.SURFACE_2,
             hover_color=T.SURFACE_HOVER,
-            text_color=T.MUTED,
+            text_color=T.TEXT_SOFT,
             command=self._recheck,
-            corner_radius=7,
+            corner_radius=8,
+            border_width=1,
+            border_color=T.BORDER,
+            font=ctk.CTkFont(family=T.FONT_UI, size=11, weight="bold"),
         ).pack(side="right")
 
         self.rows_host = ctk.CTkFrame(self, fg_color="transparent")
-        self.rows_host.pack(fill="x", padx=12, pady=(0, 10))
+        self.rows_host.pack(fill="x", padx=14, pady=(0, 11))
 
     def _recheck(self) -> None:
         if self._on_recheck is not None:
@@ -72,7 +75,7 @@ class ReadinessPanel(ctk.CTkFrame):
             text, color = f"⚠ {warn} aviso(s)", T.AMBER
         else:
             text, color = f"✔ {ok} verificado(s)", T.GREEN
-        self.summary.configure(text=text, text_color=color)
+        self.summary.configure(text=f"  {text}  ", text_color=color, fg_color=T.tint(color))
 
         pending = [c for c in checks if c.status != "ok"]
         if not pending:

@@ -118,7 +118,7 @@ class InstanceManagerFrame(ctk.CTkFrame):
         self.cards = ctk.CTkScrollableFrame(self, label_text="Instâncias LDPlayer")
         self.cards.grid(row=2, column=0, sticky="nsew", padx=4, pady=(8, 4))
 
-        self.status_bar = ctk.CTkLabel(self, text="Pronto.", text_color="#9aa4b2", anchor="w")
+        self.status_bar = ctk.CTkLabel(self, text="Pronto.", text_color=T.MUTED, anchor="w")
         self.status_bar.grid(row=3, column=0, sticky="ew", padx=8, pady=(4, 0))
 
         self.after(80, self.refresh_async)
@@ -218,7 +218,7 @@ class InstanceManagerFrame(ctk.CTkFrame):
             ctk.CTkLabel(
                 self.cards,
                 text="Nenhuma instância LDPlayer. Abra o LDMultiPlayer e clique Atualizar.",
-                text_color="#e57373",
+                text_color=T.RED,
             ).pack(anchor="w", padx=12, pady=16)
             return
 

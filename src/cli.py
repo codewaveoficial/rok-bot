@@ -31,7 +31,8 @@ from src.adb.ldplayer import (
 )
 from src.config import load_config
 from src.engine.worker import InstanceWorker
-from src.paths import CAPTURES
+from src.proc import hidden_kwargs
+from src.paths import CAPTURES, ROOT as APP_ROOT
 
 
 def _instances(config: dict) -> list[EmulatorInstance]:
@@ -266,7 +267,7 @@ def cmd_run_all(config: dict, max_seconds: float) -> int:
         try:
             proc = subprocess.Popen(
                 cmd,
-                cwd=str(ROOT),
+                cwd=str(APP_ROOT),
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -274,6 +275,7 @@ def cmd_run_all(config: dict, max_seconds: float) -> int:
                 encoding="utf-8",
                 errors="replace",
                 bufsize=1,
+                **hidden_kwargs(),
             )
             procs.append((inst, proc))
         except Exception as exc:

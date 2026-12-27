@@ -42,15 +42,11 @@ class TrainTask(BaseTask):
         points = ctx.instance_cfg.get("building_points") or {}
         if any(b in points for b in TRAIN_BUILDINGS):
             return True
-        matcher = getattr(ctx, "matcher", None)
-        if matcher is None:
-            return False
-        from src.vision.train_ui import TRAIN_MENU_TEMPLATES
-
-        return any(
-            matcher.has_template(tpl)
-            for tpl in TRAIN_MENU_TEMPLATES.values()
-        )
+        # Sem campos marcados não há como abrir o treino: o ícone do campo
+        # (train_menu_*) só aparece depois de tocar o prédio. Antes o can_run
+        # ficava True só por os templates existirem e o run tentava uma busca
+        # global inútil — o treino parecia travado.
+        return False
 
     def run(self, screenshot: np.ndarray, ctx: TaskContext) -> bool:
         ctx.last_screenshot = screenshot
@@ -128,7 +124,7 @@ class TrainTask(BaseTask):
                 ctx.log(
                     f"{label}: ícone >> em ({sp[0]},{sp[1]}) — já treinando, desmarcando."
                 )
-                self._deselect_field(ctx)
+                self._deselect_field(ctx, near)
                 city_shot = ctx.shot(refresh=True)
                 continue
             ctx.log(f"{label}: sem ícone >> — tentando abrir treino.")
@@ -148,7 +144,7 @@ class TrainTask(BaseTask):
                 )
                 if sp is not None:
                     ctx.log(f"{label}: ícone >> após reclique — pulando.")
-                    self._deselect_field(ctx)
+                    self._deselect_field(ctx, near)
                     city_shot = ctx.shot(refresh=True)
                     continue
                 opened = self._open_train_panel(
@@ -156,14 +152,14 @@ class TrainTask(BaseTask):
                 )
             if not opened:
                 ctx.log(f"{label}: não abri o painel de treino — pulei.")
-                self._deselect_field(ctx)
+                self._deselect_field(ctx, near)
                 city_shot = ctx.shot(refresh=True)
                 continue
 
             shot = ctx.shot(refresh=True)
             if not looks_like_train_panel(shot):
                 ctx.log(f"{label}: painel não confirmado após abrir — pulei.")
-                self._deselect_field(ctx)
+                self._deselect_field(ctx, near)
                 city_shot = ctx.shot(refresh=True)
                 continue
 
@@ -190,7 +186,7 @@ class TrainTask(BaseTask):
             if action == "acelerar":
                 ctx.log(f"{label}: já treinando (ACELERAR) — pulando.")
                 ctx.close_train_panel()
-                self._deselect_field(ctx)
+                self._deselect_field(ctx, near)
                 city_shot = ctx.shot(refresh=True)
                 continue
 
@@ -202,7 +198,7 @@ class TrainTask(BaseTask):
                     ctx.log(f"{label}: não consegui iniciar treino.")
 
             ctx.close_train_panel()
-            self._deselect_field(ctx)
+            self._deselect_field(ctx, near)
             ctx.wait(0.25)
             city_shot = ctx.shot(refresh=True)
 
@@ -328,12 +324,39 @@ class TrainTask(BaseTask):
         h, w = img.shape[:2]
         return max(w, h) > 160 or (w * h) > 22_000
 
-    def _deselect_field(self, ctx: TaskContext) -> None:
-        """Clique em área vazia para desmarcar o prédio antes do próximo campo."""
+    def _deselect_field(
+        self, ctx: TaskContext, near: tuple[int, int] | None = None
+    ) -> None:
+        """Clique em área vazia para desmarcar o prédio antes do próximo campo.
+
+        `near` = ponto do campo selecionado. A checagem de "ainda selecionado"
+        fica limitada à vizinhança do campo: antes usava busca global e achava
+        qualquer botão azul do HUD (missões etc.), fazendo um retry inútil de
+        ~7s em todo campo (o "desmarcar retry" que aparecia em todos).
+        """
         from src.vision.train_ui import (
             find_floating_train_menu_button,
             marked_empty_click_point,
         )
+
+        def _still_selected(shot: np.ndarray) -> bool:
+            if looks_like_train_panel(shot):
+                return True
+            if near is not None:
+                if (
+                    find_radial_speedup_button(
+                        shot, near=near, search_radius=180
+                    )
+                    is not None
+                ):
+                    return True
+                return (
+                    find_floating_train_menu_button(
+                        shot, near=near, search_radius=300
+                    )
+                    is not None
+                )
+            return find_floating_train_menu_button(shot, near=None) is not None
 
         # 1) Ponto marcado na GUI (grama vazia — evita taberna/missões)
         w, h = ctx.size()
@@ -347,9 +370,8 @@ class TrainTask(BaseTask):
             )
             ctx.wait(0.35)
             shot = ctx.shot(refresh=True)
-            if not looks_like_train_panel(shot):
-                if find_floating_train_menu_button(shot, near=None) is None:
-                    return
+            if not _still_selected(shot):
+                return
             # Se ainda selecionado, tenta de novo o mesmo ponto
             ctx.tap_xy(
                 marked[0],
@@ -365,9 +387,7 @@ class TrainTask(BaseTask):
             ctx.tap_ratio(nx, ny, "desmarcar campo", ignore_hud_guard=True)
             ctx.wait(0.28)
             shot = ctx.shot(refresh=True)
-            if looks_like_train_panel(shot):
-                continue
-            if find_floating_train_menu_button(shot, near=None) is None:
+            if not _still_selected(shot):
                 return
         ctx.wait(0.15)
 

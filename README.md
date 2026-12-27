@@ -102,10 +102,14 @@ estado global (OpenCV, OCR/tesseract, caches, GIL) entre os workers.
 Visual de aplicativo moderno (tema escuro, sidebar de navegação, cartões e
 console ao vivo). Assistente em 3 passos: **Instâncias → Jogo → Bot**.
 
-No passo **Bot**:
+No passo **Bot**, a **Central de controle** mostra:
 
+- **Próximo passo** dinâmico: o que falta para o bot ficar pronto (ou "Tudo pronto — clique em ▶▶ Iniciar todas")
+- **▶▶ Iniciar todas** (um processo por instância habilitada), **▶ Só esta** e **■ Parar**
+- **✨ Ativar recomendados**: liga em um clique os módulos seguros (Pop-ups, Coleta cidade, Aliança) e os que já têm pré-requisitos (Treino se há campos/templates, Coletas se há filas)
 - **Farm**: selecione a instância/configuração de conta
-- **Módulos**: checkboxes de todos os módulos (Treino, Construções, Coletas, Hospital, Missões, VIP, Aliança, Pesquisa, Escoteiros, Bárbaros, Pop-ups)
+- **Módulos**: cards com status (Pronto/Parcial/Incompleto) de todos os módulos (Treino, Construções, Coletas, Hospital, Missões, VIP, Aliança, Pesquisa, Escoteiros, Bárbaros, Pop-ups)
+- Atalho **Ir para o Bot →** no topo, para pular os passos já configurados
 - **Abas**:
   - **Treino** — marcar os 4 campos, lugar vazio, tier por prédio, calibrar ícones T1–T5
   - **Construções** — marcar Prefeitura, Academia, Hospital, Taverna, Campo de escoteiros etc.
@@ -339,16 +343,23 @@ Para gerar um app portátil que não exige Python instalado:
 build.bat
 ```
 
-Usa PyInstaller (`rokbot.spec`) e gera `dist\RoKBot\RoKBot.exe` (onedir, sem
-console). O `config.json`, `captures\` e `logs\` ficam ao lado do `.exe`; os
-templates e dados ficam embutidos em `_internal\`.
+Usa PyInstaller (`rokbot.spec`) e gera um **arquivo único**: `RoKBot.exe` na raiz
+do projeto (onefile, sem console). O `config.json`, `captures\` e `logs\` ficam ao
+lado do `.exe`; templates, ícone e dados ficam embutidos no próprio executável.
 
 Checklist para entregar a um amigo/cliente:
 
-- copie a pasta `dist\RoKBot` inteira (exe + `_internal`)
+- copie o `RoKBot.exe` (só o arquivo)
 - LDPlayer 9 instalado, instância **1280×720 @ 240 dpi**, RoK em PT-BR
 - abrir o `RoKBot.exe` → **Diagnóstico** na GUI → marcar campos → **Iniciar**
 - licença em `LICENSE` (proprietária; ajuste conforme sua política de venda)
+
+> **Importante:** o `.exe` usa o `config.json` que fica **ao lado dele**. Junto ao
+> código, isso é o próprio `C:\rok-bot\config.json` (mesma calibração do
+> `python main.py`). Numa instalação limpa (só o exe), o `config.json` é criado
+> sozinho à primeira execução. O `build.bat` não apaga a config nem as capturas.
+> Todos os subprocessos (ADB, ldconsole, workers e OCR) rodam **escondidos**
+> (`CREATE_NO_WINDOW`), sem janelas de console piscando.
 
 ---
 
@@ -373,6 +384,10 @@ Checklist para entregar a um amigo/cliente:
 | Popup de forja/loja tocava em "comprar gemas" | X por cor/forma errava o alvo dentro do painel | Corrigido: para painel promocional o bot usa só o back do Android; `clear_ui` também prefere o back nesses casos |
 | Treino rodava com a vista do mapa | `prepare_city_view` pulava o retorno à cidade quando `gather` estava ligado | Corrigido: `prepare_city_view` sempre garante a cidade e `TrainTask` confirma `is_in_city` antes de treinar (volta pelo castelo) |
 | 2ª/3ª fila de coleta "buga" e volta para a cidade | Conta sem vaga de marcha ou sem tropa suficiente: o botão MARCHAR fica desabilitado | Não é bug: o bot detecta, avisa "sem tropas/marcha livre; cancelando as filas restantes", fecha o painel com o back e volta à cidade. Aumente as vagas de marcha (Prefeitura/Centro de Aliança) ou reduza as filas. O `_open_search` também foi corrigido: se o painel de busca não abrir, reclica a lupa uma vez e retorna falha em vez de clicar às cegas no mapa |
+| Treino fica em IDLE com "condição ainda não pronta" | Falso positivo de overlay na cidade (`blue_panel` em tela escura/azulada ou convite de aliança detectado com botões azuis soltos) | Corrigido: `blue_panel` exige azul vivo; o convite de aliança exige os 2 botões colados e da mesma altura; o OCR não casa mais tokens de 1 letra com "prefeitura". Se continuar, rode `python -m src.cli --probe` e veja a linha `Tela:` |
+| Janelas do ADB piscando ao rodar o `.exe` | Subprocessos sem `CREATE_NO_WINDOW` | Corrigido: todos os subprocessos (ADB, ldconsole, workers e OCR) rodam escondidos |
+| Treino "roda duas vezes" e depois vai para a coleta | Não é treino duplicado: o ciclo seguinte reabre os 4 campos só para confirmar "já treinando" (`ícone >>`) | Agora o Treino tem **cooldown de 180s** (`task_cooldowns_s` no config) e o "desmarcar" checa a seleção só perto do campo — o 2º ciclo não reabre os campos e a coleta roda em seguida |
+| REUNIR não reconhecido / BUSCAR retry clica errado | `find_search_buscar` (cor) pegava o botão **REUNIR** em ~0.68w como se fosse BUSCAR (faixa antiga até 0.70w); o retry abria "Novas tropas" e o REUNIR sumia | Corrigido: BUSCAR só é aceito na faixa central (0.38–0.62w). Pós-BUSCAR o bot vai direto ao REUNIR por template (validado ao vivo: score 0.81 em 931,478) e envia a marcha |
 | Instância some da lista | `ldconsole` ainda inicializando | Clique **Atualizar status**; o bot também tenta `list2` e `list` e lê `vms/config` |
 | Porta ADB diferente | Instância customizada | Use `adb_serial_overrides` no `config.json` |
 | `Nenhuma instância LDPlayer` | Emulador fechado ou sem instância | Abra o LDPlayer 9 e crie uma instância |

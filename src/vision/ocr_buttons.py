@@ -51,6 +51,29 @@ def _normalize(text: str) -> str:
     )
 
 
+def _match_labels(norm: str, wanted: list[str]) -> tuple[bool, float]:
+    """Casa o texto OCR com os rótulos esperados. Retorna (hit, score).
+
+    - Token exato → 0.95.
+    - Substring só entre palavras de tamanho decente (>= max(4, 60% do rótulo))
+      → 0.90. Antes um token de 1 letra (lixo de OCR, ex.: "e") casava com
+      "prefeitura" e marcava a CIDADE como painel de upgrade — o treino então
+      era bloqueado com "condição ainda não pronta".
+    """
+    tokens = [t for t in "".join(ch if ch.isalnum() else " " for ch in norm).split() if t]
+    for label in wanted:
+        if not label:
+            continue
+        if label in tokens or any(t == label for t in tokens):
+            return True, 0.95
+        if len(label) < 4:
+            continue
+        min_len = max(4, int(round(len(label) * 0.6)))
+        if any(len(t) >= min_len and (label in t or t in label) for t in tokens):
+            return True, 0.90
+    return False, 0.86
+
+
 def find_button_by_text(
     screenshot_rgb: np.ndarray,
     labels: Iterable[str],
@@ -121,20 +144,7 @@ def find_button_by_text(
         norm = _normalize(text)
         if not norm:
             continue
-        # Tokenização simples — evita "ir" dentro de "construir"/"confirmar"
-        tokens = [t for t in "".join(ch if ch.isalnum() else " " for ch in norm).split() if t]
-        hit = False
-        score = 0.86
-        for label in wanted:
-            if label in tokens or any(t == label for t in tokens):
-                hit = True
-                score = 0.95
-                break
-            # labels longas ainda podem ser substring
-            if len(label) >= 4 and any(label in t or t in label for t in tokens):
-                hit = True
-                score = 0.90
-                break
+        hit, score = _match_labels(norm, wanted)
         if not hit:
             continue
         cand = (x0 + bx, y0 + by, bw, bh, score)

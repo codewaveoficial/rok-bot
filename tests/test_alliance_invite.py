@@ -47,6 +47,17 @@ def test_single_blue_button_is_not_an_invite() -> None:
     assert looks_like_alliance_invite(shot) is False
 
 
+def test_loose_city_blue_buttons_are_not_an_invite() -> None:
+    """Cidade: botões azuis soltos (longe / alturas diferentes) não são convite."""
+    shot = np.zeros((720, 1280, 3), dtype=np.uint8)
+    shot[:, :] = (60, 80, 90)
+    # dois botões largos na mesma faixa, mas distantes e de alturas diferentes
+    shot[355:383, 658:757] = (40, 110, 200)
+    shot[361:396, 930:1087] = (40, 110, 200)
+    assert looks_like_alliance_invite(shot) is False
+    assert find_invite_close(shot) is not None  # o helper de posição não quebra
+
+
 def test_invite_is_an_overlay_reason() -> None:
     """_overlay_reason precisa reportar o convite (para o log apontar o motivo)."""
     ctx = TaskContext.__new__(TaskContext)

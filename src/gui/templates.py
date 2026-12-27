@@ -4,6 +4,8 @@ from pathlib import Path
 from typing import Callable
 
 import customtkinter as ctk
+
+from src.gui import theme as T
 from PIL import Image, ImageTk
 
 from src.adb.bluestacks import BlueStacksInstance
@@ -174,7 +176,7 @@ class TemplateCaptureWindow(ctk.CTkToplevel):
                 "Só cidade (sem zoom) + treino.\n"
                 "Verde=OK · Amarelo=fraco · Vermelho=falta"
             ),
-            text_color="#9aa4b2",
+            text_color=T.MUTED,
             justify="left",
             font=ctk.CTkFont(size=11),
         ).pack(anchor="w", padx=10, pady=(0, 6))
@@ -197,7 +199,7 @@ class TemplateCaptureWindow(ctk.CTkToplevel):
         ctk.CTkEntry(bar, textvariable=self.name_var, width=160).pack(side="left", padx=4)
         ctk.CTkLabel(bar, text=f"Pasta: assets/{game_language}").pack(side="left", padx=8)
         ctk.CTkButton(bar, text="Nova captura", command=self._capture, width=120).pack(side="left", padx=4)
-        ctk.CTkButton(bar, text="Salvar recorte", command=self._save, fg_color="#2e7d32", width=120).pack(
+        ctk.CTkButton(bar, text="Salvar recorte", command=self._save, fg_color=T.GREEN_DARK, width=120).pack(
             side="left", padx=4
         )
         ctk.CTkButton(bar, text="Atualizar lista", command=self._refresh_inventory, width=120).pack(
@@ -212,7 +214,7 @@ class TemplateCaptureWindow(ctk.CTkToplevel):
         )
         self.status_label.pack(side="left", padx=4)
 
-        self.preview_label = ctk.CTkLabel(status_row, text="Prévia: —", text_color="#9aa4b2")
+        self.preview_label = ctk.CTkLabel(status_row, text="Prévia: —", text_color=T.MUTED)
         self.preview_label.pack(side="left", padx=12)
         self.preview_canvas = ctk.CTkLabel(status_row, text="")
         self.preview_canvas.pack(side="left", padx=4)
@@ -221,14 +223,14 @@ class TemplateCaptureWindow(ctk.CTkToplevel):
         ctk.CTkLabel(
             main,
             textvariable=self.hint_var,
-            text_color="#9aa4b2",
+            text_color=T.MUTED,
             anchor="w",
         ).pack(fill="x", padx=4)
 
         ctk.CTkLabel(
             main,
             text="Cidade SEM zoom · arraste na imagem para recortar só o botão (~40–120px).",
-            text_color="#9aa4b2",
+            text_color=T.MUTED,
         ).pack(anchor="w", padx=4)
 
         from tkinter import Canvas
