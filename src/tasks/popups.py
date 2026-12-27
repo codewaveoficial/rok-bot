@@ -49,6 +49,32 @@ class PopupTask(BaseTask):
             return False
         return False
 
+    def _close_promo_with_back(self, ctx: TaskContext, first: np.ndarray) -> bool:
+        """Popups de evento/loja: fecha com o back do Android, SEM clicar em X.
+
+        O detector de X por cor/forma errava o alvo nesses painéis e tocava em
+        botões de compra (gemas). O back do Android fecha a pilha com segurança
+        (validado no LDPlayer: "ESPECIAIS DA FORJA" -> "Oferta Especial" -> jogo).
+        """
+        acted = False
+        after = first
+        for _ in range(5):
+            if not ctx._looks_like_modal(after):
+                break
+            try:
+                ctx.device.back()
+            except Exception:
+                break
+            acted = True
+            ctx.log("Popup de evento/loja — back do Android")
+            ctx.wait(0.5)
+            after = ctx.shot(refresh=True)
+        if ctx._looks_like_modal(after):
+            ctx.log("Popup continua aberto após back — frame salvo em logs/.")
+            ctx.save_debug_frame(after, "popup_persistiu")
+            return True
+        return acted
+
     def run(self, screenshot: np.ndarray, ctx: TaskContext) -> bool:
         ctx.last_screenshot = screenshot
         if ctx.is_train_panel(screenshot):
@@ -63,22 +89,47 @@ class PopupTask(BaseTask):
                 return False
         except Exception:
             pass
+        # Popups de evento/loja (forja, oferta, loja): SOMENTE back do Android.
+        # Não usar X/cor aqui — tocava em botões de compra de gemas no popup.
+        try:
+            from src.vision.close_button import looks_like_promo_panel
+
+            if looks_like_promo_panel(screenshot):
+                ctx.log("Popup de evento/loja detectado — usando back do Android.")
+                return self._close_promo_with_back(ctx, screenshot)
+        except Exception:
+            pass
         before = screenshot.copy()
-        shot = screenshot
+        acted = False
         # Só fecha com X / template close — nunca confirm por cor (vira Aprimorar)
-        if ctx.click_auto(shot, ActionKind.CLOSE, "fechar", template_names=["close"]):
+        if ctx.click_auto(screenshot, ActionKind.CLOSE, "fechar", template_names=["close"]):
+            acted = True
             ctx.wait(0.3)
-        elif ctx._looks_like_reward_modal(shot) and ctx.click_auto(
-            shot, ActionKind.CONFIRM, "confirmar popup", template_names=["confirm", "claim"]
+        elif ctx._looks_like_reward_modal(screenshot) and ctx.click_auto(
+            screenshot, ActionKind.CONFIRM, "confirmar popup", template_names=["confirm", "claim"]
         ):
+            acted = True
             ctx.wait(0.3)
-        cleared = ctx.clear_ui(rounds=4)
-        if not cleared:
-            return False
+        if ctx.clear_ui(rounds=4):
+            acted = True
         after = ctx.shot(refresh=True)
+        # Outros overlays teimosos: back do Android como último recurso.
+        for _ in range(4):
+            if not ctx._looks_like_modal(after):
+                break
+            try:
+                ctx.device.back()
+            except Exception:
+                break
+            acted = True
+            ctx.log("Popup ainda aberto — back do Android")
+            ctx.wait(0.5)
+            after = ctx.shot(refresh=True)
         if ctx._looks_like_modal(after):
             ctx.log("Popup continua aberto após tentar fechar — frame salvo em logs/.")
             ctx.save_debug_frame(after, "popup_persistiu")
+            return True
+        if acted:
             return True
         diff = float(np.mean(np.abs(after.astype(np.int16) - before.astype(np.int16))))
         return diff > 5.0

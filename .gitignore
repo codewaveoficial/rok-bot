@@ -20,3 +20,9 @@ Thumbs.db
 .ruff_cache/
 .mypy_cache/
 reports/
+build/
+dist/
+*.spec.bak
+config.json.bak
+.acl-recovery/
+.shots/

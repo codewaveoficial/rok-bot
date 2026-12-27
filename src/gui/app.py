@@ -80,6 +80,7 @@ class BotApp(ctk.CTk):
         self.config_data = load_config()
         self.instances: list[BlueStacksInstance] = []
         self.workers: list[InstanceWorker] = []
+        self.worker_procs: list[tuple[str, Any]] = []
         self.stop_event = threading.Event()
         self.instance_enabled: dict[str, ctk.BooleanVar] = {}
         self.selected_name = ctk.StringVar(value="")
@@ -343,6 +344,11 @@ class BotApp(ctk.CTk):
         self.stop_btn.pack(side="right", padx=(8, 0))
         self.start_btn = C.primary_button(top, "▶  Iniciar", self.start_bot, width=150)
         self.start_btn.pack(side="right")
+        # Multi-instância: um worker por instância habilitada
+        self.start_all_btn = C.primary_button(
+            top, "▶▶  Iniciar todas", self.start_all_bot, width=170
+        )
+        self.start_all_btn.pack(side="right", padx=(0, 6))
 
         ctk.CTkLabel(
             shared,
@@ -2097,17 +2103,75 @@ class BotApp(ctk.CTk):
         if panel is not None:
             panel.clear()
 
-    def start_bot(self) -> None:
-        self._sync_config()
-        selected = self.selected_instance()
-        if not selected:
-            self.append_log("app", "Selecione uma conta antes de iniciar.")
-            return
-
-        from src.engine.modules import MODULES
-        from src.tasks import TASKS
+    def _instance_run_flags(
+        self, inst: BlueStacksInstance, enabled_modules
+    ) -> tuple[dict[str, bool], list[str]]:
+        """Valida pré-requisitos de UMA instância e devolve (run_flags, logs)."""
         from src.vision.gather_ui import enabled_gather_queues
         from src.vision.matcher import TemplateMatcher
+
+        logs: list[str] = []
+        points = self._building_points(inst)
+        bucket = (self.config_data.get("instances") or {}).get(inst.name) or {}
+        ensure_characters(bucket)
+        char = active_character(bucket)
+        queues = (
+            enabled_gather_queues(char)
+            or enabled_gather_queues(bucket)
+            or enabled_gather_queues(self.config_data)
+        )
+        train_marked = sum(1 for n in TRAIN_BUILDINGS if _point_ok(points.get(n)))
+        matcher = TemplateMatcher(
+            str(self.config_data.get("game_language", "pt")),
+            float(self.config_data.get("match_threshold", 0.82)),
+        )
+        run_flags: dict[str, bool] = {mod.task: True for mod in enabled_modules}
+
+        # Validação por módulo: desliga só o que não tem pré-requisito nesta instância.
+        train_templates_ok = all(
+            matcher.has_template(f"train_menu_{suffix}")
+            for suffix in ("barracks", "archery", "stable", "siege")
+        )
+        if run_flags.get("train") and train_marked == 0 and not train_templates_ok:
+            logs.append(
+                "Treino ativo, mas nenhum campo marcado — use a aba Treino "
+                "(ou capture os 4 templates train_menu_*)."
+            )
+            run_flags["train"] = False
+        if run_flags.get("gather") and not queues:
+            logs.append("Coletas ativas, mas nenhuma fila ligada — use a aba Coletas.")
+            run_flags["gather"] = False
+        if run_flags.get("upgrade") and "city_hall" not in points:
+            logs.append("Construções ativas, mas a Prefeitura não está marcada — aba Construções.")
+            run_flags["upgrade"] = False
+        if run_flags.get("research") and not matcher.has_template("research"):
+            logs.append("Pesquisa ativa, mas falta o template research (capture o botão PESQUISAR).")
+            run_flags["research"] = False
+        if run_flags.get("scout") and not any(
+            matcher.has_template(n) for n in ("scout", "explore", "village", "cave")
+        ):
+            logs.append("Escoteiros ativos, mas falta o template scout/explore.")
+            run_flags["scout"] = False
+
+        run_flags = {name: on for name, on in run_flags.items() if on}
+        if run_flags.get("train"):
+            logs.append(f"Treino: {train_marked} campo(s) marcado(s).")
+        if run_flags.get("gather"):
+            logs.append(f"Coleta: {len(queues)} fila(s) ativa(s).")
+        return run_flags, logs
+
+    def start_bot(self) -> None:
+        """Inicia o worker da instância selecionada."""
+        self._start_workers(multi=False)
+
+    def start_all_bot(self) -> None:
+        """Multi-instância: inicia um worker para cada instância habilitada."""
+        self._start_workers(multi=True)
+
+    def _start_workers(self, *, multi: bool) -> None:
+        self._sync_config()
+        from src.engine.modules import MODULES
+        from src.tasks import TASKS
 
         enabled_modules = [
             mod
@@ -2118,107 +2182,163 @@ class BotApp(ctk.CTk):
             self.append_log("app", "Ative pelo menos um módulo de ação antes de iniciar.")
             return
 
-        points = self._building_points(selected)
-        bucket = (self.config_data.get("instances") or {}).get(selected.name) or {}
-        ensure_characters(bucket)
-        char = active_character(bucket)
-        queues = enabled_gather_queues(char) or enabled_gather_queues(bucket) or enabled_gather_queues(
-            self.config_data
-        )
-        train_marked = sum(1 for n in TRAIN_BUILDINGS if _point_ok(points.get(n)))
-        matcher = TemplateMatcher(
-            str(self.config_data.get("game_language", "pt")),
-            float(self.config_data.get("match_threshold", 0.82)),
-        )
+        if multi:
+            targets = [
+                inst
+                for inst in self.instances
+                if (self.instance_enabled.get(inst.name) is None
+                    or bool(self.instance_enabled[inst.name].get()))
+            ]
+            if not targets:
+                self.append_log("app", "Nenhuma instância habilitada para iniciar.")
+                return
+        else:
+            selected = self.selected_instance()
+            if not selected:
+                self.append_log("app", "Selecione uma conta antes de iniciar.")
+                return
+            targets = [selected]
 
-        run_flags: dict[str, bool] = {mod.task: True for mod in enabled_modules}
+        plans: list[tuple[BlueStacksInstance, dict[str, bool]]] = []
+        for inst in targets:
+            run_flags, logs = self._instance_run_flags(inst, enabled_modules)
+            for line in logs:
+                self.append_log(inst.name, line)
+            if not run_flags:
+                self.append_log(
+                    inst.name,
+                    "Nada para executar — marque prédios/crie filas antes de iniciar.",
+                )
+                continue
+            plans.append((inst, run_flags))
 
-        # Validação por módulo: desliga só o que não tem pré-requisito nesta sessão.
-        train_templates_ok = all(
-            matcher.has_template(f"train_menu_{suffix}")
-            for suffix in ("barracks", "archery", "stable", "siege")
-        )
-        if run_flags.get("train") and train_marked == 0 and not train_templates_ok:
-            self.append_log(
-                selected.name,
-                "Treino ativo, mas nenhum campo marcado — use a aba Treino "
-                "(ou capture os 4 templates train_menu_*).",
-            )
-            run_flags["train"] = False
-        if run_flags.get("gather") and not queues:
-            self.append_log(
-                selected.name,
-                "Coletas ativas, mas nenhuma fila ligada — use a aba Coletas.",
-            )
-            run_flags["gather"] = False
-        if run_flags.get("upgrade") and "city_hall" not in points:
-            self.append_log(
-                selected.name,
-                "Construções ativas, mas a Prefeitura não está marcada — aba Construções.",
-            )
-            run_flags["upgrade"] = False
-        if run_flags.get("research") and not matcher.has_template("research"):
-            self.append_log(
-                selected.name,
-                "Pesquisa ativa, mas falta o template research (capture o botão PESQUISAR).",
-            )
-            run_flags["research"] = False
-        if run_flags.get("scout") and not any(
-            matcher.has_template(n) for n in ("scout", "explore", "village", "cave")
-        ):
-            self.append_log(
-                selected.name,
-                "Escoteiros ativos, mas falta o template scout/explore.",
-            )
-            run_flags["scout"] = False
-
-        run_flags = {name: on for name, on in run_flags.items() if on}
-        if not run_flags:
-            self.append_log(
-                selected.name,
-                "Nada para executar — marque prédios/crie filas antes de iniciar.",
-            )
+        if not plans:
+            self.append_log("app", "Nada para executar — marque prédios/crie filas antes de iniciar.")
             return
 
+        # tasks globais = união dos módulos em execução (popups sempre; cada
+        # worker recebe suas próprias task_flags validadas por instância).
         tasks = self.config_data.setdefault("tasks", {})
+        union = {task_name for _inst, flags in plans for task_name, on in flags.items() if on}
         for task in TASKS:
-            tasks[task.name] = bool(run_flags.get(task.name, False))
-        tasks["popups"] = True
+            tasks[task.name] = bool(task.name in union or task.name == "popups")
         save_config(self.config_data)
 
         self.stop_event = threading.Event()
-        self.workers = [
-            InstanceWorker(selected, self.config_data, self.stop_event, self.append_log)
-        ]
-        for worker in self.workers:
-            worker.start()
+        use_processes = multi and len(plans) > 1
+        if use_processes:
+            # Um processo Python por instância: isolamento total (OpenCV, OCR/
+            # tesseract, caches, GIL). Evita conflito entre workers no mesmo processo.
+            self.workers = []
+            self._start_process_workers(plans)
+        else:
+            self.workers = [
+                InstanceWorker(
+                    inst,
+                    self.config_data,
+                    self.stop_event,
+                    self.append_log,
+                    task_flags=run_flags,
+                )
+                for inst, run_flags in plans
+            ]
+            for worker in self.workers:
+                worker.start()
         self.start_btn.configure(state="disabled")
+        if hasattr(self, "start_all_btn"):
+            self.start_all_btn.configure(state="disabled")
         self.stop_btn.configure(state="normal")
         self._set_status_pill(True)
 
-        parts = ["popups"]
-        if run_flags.get("train"):
-            parts.append(f"treino({train_marked})")
-        if run_flags.get("gather"):
-            parts.append(f"coleta({len(queues)} filas)")
-        for name in run_flags:
-            if name not in {"train", "gather", "popups"}:
-                parts.append(name)
-        self.append_log(
-            "app",
-            f"Bot iniciado em {selected.display_name} — tarefas: {', '.join(parts)}.",
-        )
+        if len(plans) == 1:
+            inst, run_flags = plans[0]
+            parts = ", ".join(run_flags)
+            self.append_log(
+                "app",
+                f"Bot iniciado em {inst.display_name} — tarefas: {parts}.",
+            )
+        else:
+            names = ", ".join(p[0].display_name for p in plans)
+            self.append_log(
+                "app",
+                f"Bot iniciado em {len(plans)} instâncias: {names}.",
+            )
         self.append_log("app", "Console ao vivo: cada clique, tecla e status aparecem aqui.")
+
+    def _start_process_workers(self, plans) -> None:
+        """Multi-instância: um processo Python por instância (--serve <nome>)."""
+        import os
+        import subprocess
+        from pathlib import Path as _Path
+
+        from src.cli import worker_command
+
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUNBUFFERED"] = "1"
+        self.worker_procs = []
+        for inst, run_flags in plans:
+            only = ",".join(k for k, v in run_flags.items() if v)
+            cmd = worker_command(inst.name, only)
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(_Path(__file__).resolve().parent.parent.parent),
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                )
+            except Exception as exc:
+                self.append_log(inst.name, f"Falha ao iniciar processo do worker: {exc}")
+                continue
+            self.worker_procs.append((inst.name, proc))
+            threading.Thread(
+                target=self._pump_process, args=(inst.name, proc), daemon=True
+            ).start()
+            self.append_log(
+                inst.name, f"Worker em processo separado iniciado (PID {proc.pid})."
+            )
+
+    def _pump_process(self, inst_name: str, proc) -> None:
+        """Repassa a saída do processo do worker para o console da GUI."""
+        try:
+            if proc.stdout is None:
+                return
+            prefix = f"[{inst_name}] "
+            for line in proc.stdout:
+                text = line.rstrip("\r\n")
+                if text.startswith(prefix):
+                    text = text[len(prefix):]
+                self.append_log(inst_name, text)
+        except Exception:
+            pass
+
+    def _terminate_process_workers(self) -> None:
+        for _name, proc in list(getattr(self, "worker_procs", [])):
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+            except Exception:
+                pass
+        self.worker_procs = []
 
     def stop_bot(self) -> None:
         self.stop_event.set()
+        self._terminate_process_workers()
         self.start_btn.configure(state="normal")
+        if hasattr(self, "start_all_btn"):
+            self.start_all_btn.configure(state="normal")
         self.stop_btn.configure(state="disabled")
         self._set_status_pill(False)
         self.append_log("app", "Parando bot...")
 
     def on_close(self) -> None:
         self.stop_event.set()
+        self._terminate_process_workers()
         self._sync_config()
         self.destroy()
 

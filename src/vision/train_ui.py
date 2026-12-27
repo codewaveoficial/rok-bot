@@ -845,12 +845,21 @@ def looks_like_train_panel(shot: np.ndarray) -> bool:
     )
     if title is not None:
         return True
-    # Sinais fortes do painel: INSTANTÂNEO + botão azul largo (TREINAR/ACELERAR)
     has_btn = find_panel_primary_button(shot) is not None
-    if _has_instant_orange(shot) and has_btn:
+    if not has_btn:
+        return False
+    green, blue = _panel_mid_signals(shot)
+    has_slider = _has_quantity_green_slider(shot)
+    # Ocioso: slider verde de quantidade (sinal forte)
+    if has_slider or green > 0.035:
         return True
-    # Ocioso sem OCR: slider verde de quantidade + botão azul
-    if _has_quantity_green_slider(shot) and has_btn:
+    # Treinando: barra azul "Em treinamento" no meio do painel
+    if blue > 0.10 and green < 0.02:
+        return True
+    # Fallback forte: INSTANTÂNEO + algum sinal no meio do painel.
+    # Sem isso, popups de evento ("ESPECIAIS DA FORJA") — que têm botão
+    # laranja/azul mas nenhum slider/barra — eram confundidos com treino.
+    if _has_instant_orange(shot) and (green > 0.02 or blue > 0.05):
         return True
     return False
 

@@ -8,6 +8,14 @@ import numpy as np
 
 from src.paths import ASSETS
 
+# Em multi-instância cada worker chama matchTemplate; com 12 threads por
+# chamada o CPU era disputado entre workers e com o emulador. 1 thread é mais
+# previsível (e não mais lento para templates pequenos).
+try:
+    cv2.setNumThreads(1)
+except Exception:
+    pass
+
 
 @dataclass(frozen=True)
 class MatchResult:

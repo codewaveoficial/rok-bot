@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+
 import numpy as np
 
 from src.tasks.base import BaseTask, TaskContext
@@ -56,6 +58,22 @@ class TrainTask(BaseTask):
         if ctx.is_train_panel(screenshot):
             ctx.log("Fechando painel de treino residual...")
             ctx.close_train_panel()
+            screenshot = ctx.shot(refresh=True)
+
+        # Garantia explícita: treino SÓ roda com a vista da cidade.
+        # Se estiver no mapa (ex.: logo após uma coleta), volta à cidade primeiro.
+        if not ctx.is_in_city(screenshot):
+            ctx.log("Treino: não estou na cidade — voltando para a cidade...")
+            if not ctx.go_city():
+                ctx.log("Treino: não consegui voltar para a cidade — pulando o treino.")
+                return False
+            ctx.wait(0.6)
+            screenshot = ctx.shot(refresh=True)
+            if not ctx.is_in_city(screenshot):
+                ctx.log("Treino: ainda fora da cidade — pulando o treino.")
+                return False
+            ctx.log("Treino: cidade confirmada.")
+
         if not ctx.prepare_city_view(zoom=False):
             ctx.log("Treino: cidade não disponível.")
             return False
@@ -98,9 +116,10 @@ class TrainTask(BaseTask):
                 ctx.log(f"{label}: não achei o campo (template nem ponto) — pulei.")
                 continue
             near = clicked_at
-            ctx.wait(1.10)
-
-            shot = ctx.shot(refresh=True)
+            # O menu radial anima depois do clique: espera com frames frescos
+            # em vez de avaliar uma captura cedo demais (o frame velho escondia
+            # o botão de treino do arqueiro/estábulo).
+            shot = self._wait_for_radial_menu(ctx, near, matcher)
             # Já treinando = menu radial com ícone >> (acelerar) no meio
             sp = find_radial_speedup_button(
                 shot, near=near, search_radius=180, matcher=matcher
@@ -192,6 +211,41 @@ class TrainTask(BaseTask):
         else:
             ctx.log("Treino: ciclo concluído com ação.")
         return acted
+
+    def _wait_for_radial_menu(
+        self,
+        ctx: TaskContext,
+        near: tuple[int, int],
+        matcher,
+        *,
+        timeout: float = 3.0,
+    ) -> np.ndarray:
+        """Espera o menu radial do prédio aparecer, recapturando a tela.
+
+        O menu tem animação e leva ~1–2s para surgir; uma única captura logo
+        após o clique às vezes não o enxerga (foi o que quebrava o arqueiro e
+        o estábulo). Retorna o último frame capturado.
+        """
+        deadline = time.time() + max(0.5, float(timeout))
+        from src.vision.train_ui import (
+            find_floating_train_menu_button,
+            find_radial_train_button,
+        )
+
+        shot = ctx.shot(refresh=True)
+        while True:
+            if find_radial_speedup_button(
+                shot, near=near, search_radius=180, matcher=matcher
+            ) is not None:
+                return shot
+            if find_floating_train_menu_button(shot, near=near, search_radius=280) is not None:
+                return shot
+            if find_radial_train_button(shot, near=near, search_radius=300) is not None:
+                return shot
+            if time.time() >= deadline:
+                return shot
+            ctx.wait(0.25)
+            shot = ctx.shot(refresh=True)
 
     def _building_xy(self, ctx: TaskContext, name: str) -> tuple[int, int] | None:
         points = ctx.instance_cfg.get("building_points") or {}

@@ -13,7 +13,13 @@ try:
 except Exception:
     pass
 
-from src.gui.app import run
-
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        # Modo CLI / worker de instância. É usado pelo multi-instância em
+        # processos separados (--serve <instância>) e pelo executável PyInstaller.
+        from src.cli import main as cli_main
+
+        raise SystemExit(cli_main())
+    from src.gui.app import run
+
     run()

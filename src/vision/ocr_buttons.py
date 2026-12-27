@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from typing import Iterable
 
 import cv2
@@ -8,6 +9,15 @@ import numpy as np
 
 # pytesseract é opcional — Locator funciona só com templates se ausente
 _TESS_OK: bool | None = None
+
+# Timeout por chamada de OCR. Sem isso o tesseract pode pendurar e travar o
+# worker inteiro (visto em multi-instância). Estourou → OCR retorna sem texto
+# e o bot segue pelo fallback de templates/cor.
+OCR_TIMEOUT_S = 8
+
+# OCR é pesado; em multi-instância, dois workers chamando o tesseract ao mesmo
+# tempo causavam travamento. Serializa as chamadas entre threads.
+_OCR_LOCK = threading.Lock()
 
 
 def _tesseract_available() -> bool:
@@ -96,10 +106,16 @@ def find_button_by_text(
         gray = cv2.cvtColor(patch, cv2.COLOR_RGB2GRAY)
         gray = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
         try:
-            text = pytesseract.image_to_string(gray, lang="por+eng", config="--psm 7")
+            with _OCR_LOCK:
+                text = pytesseract.image_to_string(
+                    gray, lang="por+eng", config="--psm 7", timeout=OCR_TIMEOUT_S
+                )
         except Exception:
             try:
-                text = pytesseract.image_to_string(gray, config="--psm 7")
+                with _OCR_LOCK:
+                    text = pytesseract.image_to_string(
+                        gray, config="--psm 7", timeout=OCR_TIMEOUT_S
+                    )
             except Exception:
                 continue
         norm = _normalize(text)
@@ -163,10 +179,16 @@ def find_text(
     gray = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
 
     try:
-        text = pytesseract.image_to_string(gray, lang="por+eng", config=f"--psm {psm}")
+        with _OCR_LOCK:
+            text = pytesseract.image_to_string(
+                gray, lang="por+eng", config=f"--psm {psm}", timeout=OCR_TIMEOUT_S
+            )
     except Exception:
         try:
-            text = pytesseract.image_to_string(gray, config=f"--psm {psm}")
+            with _OCR_LOCK:
+                text = pytesseract.image_to_string(
+                    gray, config=f"--psm {psm}", timeout=OCR_TIMEOUT_S
+                )
         except Exception:
             return None
 

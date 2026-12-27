@@ -81,8 +81,10 @@ def test_migrate_uses_detected_ldplayer(tmp_path: Path, monkeypatch) -> None:
 def test_detect_ldplayer_dir_is_safe_off_windows() -> None:
     from src.adb.ldplayer import detect_ldplayer_dir
 
-    # Em Linux/CI não há instalação; não pode lançar exceção
-    assert detect_ldplayer_dir() is None
+    # Pode achar uma instalação real (Windows com LDPlayer) ou retornar None
+    # (Linux/CI). O importante é nunca lançar exceção.
+    result = detect_ldplayer_dir()
+    assert result is None or result.exists()
 
 
 def test_detect_ldplayer_dir_uses_env(tmp_path: Path, monkeypatch) -> None:

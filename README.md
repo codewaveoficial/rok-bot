@@ -70,6 +70,33 @@ sem campo marcado) e avisa no console.
 
 ---
 
+## Multi-instância
+
+No multi-instância, o bot roda **um processo Python separado por instância do
+LDPlayer**, cada um com seu próprio ADB, calibração (prédios, filas, tiers) e
+personagens. Isolar cada instância em seu próprio processo evita conflito de
+estado global (OpenCV, OCR/tesseract, caches, GIL) entre os workers.
+
+- **GUI:** clique em **▶▶ Iniciar todas** para lançar um processo worker em cada
+  instância habilitada (`config.json → instances.<nome>.enabled`). O botão
+  **▶ Iniciar** roda apenas a instância selecionada (em thread, no mesmo
+  processo). **Parar** encerra todos.
+- **CLI:** `python -m src.cli --run-all` lança um processo por instância
+  habilitada; `--run <nome>` roda uma só; `--serve <nome>` roda o worker
+  daquela instância no processo atual (uso interno do multi-instância e do `.exe`).
+- Cada instância precisa da sua própria calibração: selecione-a na GUI antes de
+  marcar prédios/treino/filas. Instâncias sem calibração têm os módulos que
+  dependem dela desligados automaticamente, com aviso no console.
+- Crie/clone instâncias pelo **Multi-Instance do LDPlayer** ou
+  `ldconsole copy --name Farm_2 --from 0`. O bot detecta `leidian0`, `leidian1`…
+  e usa as portas ADB automáticas (5555, 5557, …).
+- **Atenção:** o clone herda a conta logada na instância original. Troque para a
+  conta desejada na instância clonada antes de rodar (cada conta em uma instância).
+- O LDPlayer aguenta 2–4 instâncias por máquina; para mais, considere um PC por
+  lote. Use a mesma resolução 1280×720 @ 240 dpi em todas.
+
+---
+
 ## Interface
 
 Visual de aplicativo moderno (tema escuro, sidebar de navegação, cartões e
@@ -190,6 +217,7 @@ python -m src.cli --start Farm_1     :: liga a instância e espera o ADB
 python -m src.cli --screenshot      :: captura a primeira instância online
 python -m src.cli --probe           :: teste seco: o que a visão enxerga (sem clicar)
 python -m src.cli --run Farm_1      :: roda o worker até IDLE (180s)
+python -m src.cli --run-all         :: roda TODAS as instâncias habilitadas
 ```
 
 ---
@@ -233,9 +261,11 @@ LDPlayer (ADB) → screenshot RGB → OpenCV / OCR → tarefas → tap (ADB ou W
                                       └────── GUI (CustomTkinter) ─┘
 ```
 
-Cada instância roda em um worker (thread). Prioridade: **pop-ups/captcha →
-cidade (hospital, coleta, upgrade, pesquisa, treino, missões, VIP, aliança) →
-mapa (escoteiros, coletas, bárbaros)**.
+Cada instância roda em um worker (`InstanceWorker`). No multi-instância, cada
+worker vive em **seu próprio processo** (`--serve`); no modo de instância única
+ele roda em uma thread. Prioridade: **pop-ups/captcha → cidade (hospital, coleta,
+upgrade, pesquisa, treino, missões, VIP, aliança) → mapa (escoteiros, coletas,
+bárbaros)**.
 
 ```
 main.py / run.bat     → sobe a GUI
@@ -266,6 +296,27 @@ O CI roda os mesmos testes em Linux a cada push.
 
 ---
 
+## Distribuição (executável / vender)
+
+Para gerar um app portátil que não exige Python instalado:
+
+```bat
+build.bat
+```
+
+Usa PyInstaller (`rokbot.spec`) e gera `dist\RoKBot\RoKBot.exe` (onedir, sem
+console). O `config.json`, `captures\` e `logs\` ficam ao lado do `.exe`; os
+templates e dados ficam embutidos em `_internal\`.
+
+Checklist para entregar a um amigo/cliente:
+
+- copie a pasta `dist\RoKBot` inteira (exe + `_internal`)
+- LDPlayer 9 instalado, instância **1280×720 @ 240 dpi**, RoK em PT-BR
+- abrir o `RoKBot.exe` → **Diagnóstico** na GUI → marcar campos → **Iniciar**
+- licença em `LICENSE` (proprietária; ajuste conforme sua política de venda)
+
+---
+
 ## Não faz (de propósito)
 
 - Tutorial inicial
@@ -283,7 +334,10 @@ O CI roda os mesmos testes em Linux a cada push.
 | `adb.exe não encontrado` | LDPlayer em outra pasta | O bot tenta detectar sozinho; se falhar, ajuste `ldplayer_path`/`adb_path` |
 | `instância offline` | ADB desligado no emulador | Nas configurações do LDPlayer, ative **ADB debug** (conexão local); o bot agora espera até 2 min pelo boot |
 | Tela preta ao abrir o LDPlayer | Bloqueio de tela do Android/emulador | O bot detecta o frame preto e envia WAKEUP/MENU/swipe + `dismiss-keyguard`; se persistir, use **Acordar tela** na GUI ou desbloqueie manualmente |
-| Bot não fecha popup de evento/loja | X cinza/dourado fora da faixa do detector antigo | Agora o bot acha o X por **forma** e reconhece o painel de promoção; se ainda assim travar, veja `logs/popup_sem_x_*.png` e o **Teste seco** (linha `X (forma)`) |
+| Bot não fecha popup de evento/loja | X cinza/dourado fora da faixa do detector antigo | Popups de evento/loja (forja, oferta) são fechados com o **back do Android** — o bot não clica em X/botões de compra nesses painéis. Se persistir, veja `logs/popup_persistiu_*.png` e o **Teste seco** |
+| Popup de forja/loja tocava em "comprar gemas" | X por cor/forma errava o alvo dentro do painel | Corrigido: para painel promocional o bot usa só o back do Android; `clear_ui` também prefere o back nesses casos |
+| Treino rodava com a vista do mapa | `prepare_city_view` pulava o retorno à cidade quando `gather` estava ligado | Corrigido: `prepare_city_view` sempre garante a cidade e `TrainTask` confirma `is_in_city` antes de treinar (volta pelo castelo) |
+| 2ª/3ª fila de coleta "buga" e volta para a cidade | Conta sem vaga de marcha ou sem tropa suficiente: o botão MARCHAR fica desabilitado | Não é bug: o bot detecta, avisa "sem tropas/marcha livre; cancelando as filas restantes", fecha o painel com o back e volta à cidade. Aumente as vagas de marcha (Prefeitura/Centro de Aliança) ou reduza as filas. O `_open_search` também foi corrigido: se o painel de busca não abrir, reclica a lupa uma vez e retorna falha em vez de clicar às cegas no mapa |
 | Instância some da lista | `ldconsole` ainda inicializando | Clique **Atualizar status**; o bot também tenta `list2` e `list` e lê `vms/config` |
 | Porta ADB diferente | Instância customizada | Use `adb_serial_overrides` no `config.json` |
 | `Nenhuma instância LDPlayer` | Emulador fechado ou sem instância | Abra o LDPlayer 9 e crie uma instância |

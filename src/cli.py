@@ -10,6 +10,8 @@ Uso rápido:
 from __future__ import annotations
 
 import argparse
+import os
+import subprocess
 import sys
 import threading
 import time
@@ -169,6 +171,156 @@ def cmd_run(config: dict, name: str, max_seconds: float) -> int:
     return 2
 
 
+def worker_command(instance_name: str, only: str | None = None) -> list[str]:
+    """Comando para rodar UM worker de instância em processo separado.
+
+    Processo por instância = isolamento total (OpenCV, OCR/tesseract, caches,
+    GIL). Funciona tanto em modo código-fonte quanto no executável PyInstaller.
+    """
+    if getattr(sys, "frozen", False):
+        cmd = [sys.executable, "--serve", instance_name]
+    else:
+        cmd = [sys.executable, str(ROOT / "main.py"), "--serve", instance_name]
+    if only is not None:
+        cmd += ["--only", only]
+    return cmd
+
+
+def cmd_serve(config: dict, name: str, only: str | None = None) -> int:
+    """Roda o worker de UMA instância neste processo (até ser encerrado)."""
+    target = next(
+        (i for i in _instances(config) if i.name == name or i.display_name == name), None
+    )
+    if target is None:
+        _print(f"Instância '{name}' não encontrada.")
+        return 1
+
+    config = dict(config)
+    if only is not None:
+        wanted = {t.strip() for t in only.split(",") if t.strip()}
+        tasks = config.setdefault("tasks", {})
+        for k in list(tasks.keys()):
+            tasks[k] = k in wanted
+        tasks["popups"] = True
+
+    stop = threading.Event()
+
+    def log(inst: str, msg: str) -> None:
+        line = f"[{inst}] {msg}"
+        try:
+            print(line, flush=True)
+        except UnicodeEncodeError:
+            print(line.encode("ascii", "replace").decode("ascii"), flush=True)
+
+    def _request_stop(*_args) -> None:
+        stop.set()
+
+    try:
+        import signal
+
+        signal.signal(signal.SIGINT, _request_stop)
+        signal.signal(signal.SIGTERM, _request_stop)
+    except Exception:
+        pass
+
+    worker = InstanceWorker(target, config, stop, log)
+    worker.start()
+    try:
+        while worker.is_alive() and not stop.is_set():
+            worker.join(timeout=0.5)
+    except KeyboardInterrupt:
+        pass
+    stop.set()
+    worker.join(timeout=8)
+    return 0
+
+
+def cmd_run_all(config: dict, max_seconds: float) -> int:
+    """Multi-instância com UM PROCESSO por instância habilitada.
+
+    Isolar cada instância em seu próprio interpretador evita o conflito de
+    estado global (OpenCV, OCR/tesseract, caches, GIL) que acontecia com os
+    workers em threads no mesmo processo.
+    """
+    instances = _instances(config)
+    enabled = {
+        name
+        for name, bucket in (config.get("instances") or {}).items()
+        if bool((bucket or {}).get("enabled", True))
+    }
+    targets = [i for i in instances if not enabled or i.name in enabled]
+    if not targets:
+        _print("Nenhuma instância LDPlayer encontrada/habilitada.")
+        for inst in instances:
+            _print(f"  {inst.name} ({inst.display_name})")
+        return 1
+
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"
+
+    procs: list[tuple[object, subprocess.Popen]] = []
+    for inst in targets:
+        cmd = worker_command(inst.name)
+        _print(f"[run-all] iniciando processo: {inst.name} ({inst.display_name})")
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(ROOT),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+            )
+            procs.append((inst, proc))
+        except Exception as exc:
+            _print(f"[run-all] falha ao iniciar {inst.name}: {exc}")
+
+    def _pump(proc: subprocess.Popen) -> None:
+        try:
+            if proc.stdout is None:
+                return
+            for line in proc.stdout:
+                _print(line.rstrip("\r\n"))
+        except Exception:
+            pass
+
+    readers = [threading.Thread(target=_pump, args=(p,), daemon=True) for _i, p in procs]
+    for r in readers:
+        r.start()
+
+    deadline = time.time() + float(max_seconds) if max_seconds and max_seconds > 0 else None
+    try:
+        while any(p.poll() is None for _i, p in procs):
+            if deadline is not None and time.time() >= deadline:
+                break
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for _i, p in procs:
+            if p.poll() is None:
+                try:
+                    p.terminate()
+                except Exception:
+                    pass
+        for _i, p in procs:
+            try:
+                p.wait(timeout=10)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+        for r in readers:
+            r.join(timeout=2)
+    _print("[run-all] fim.")
+    return 0
+
+
 def cmd_probe(config: dict, name: str | None) -> int:
     """Teste seco: captura a tela e descreve o que a visão enxerga."""
     from datetime import datetime
@@ -246,6 +398,21 @@ def main() -> int:
     )
     parser.add_argument("--run", metavar="NAME", help="Rodar worker até IDLE (ex.: Farm_1)")
     parser.add_argument(
+        "--run-all",
+        action="store_true",
+        help="Rodar todas as instâncias habilitadas (um processo por instância)",
+    )
+    parser.add_argument(
+        "--serve",
+        metavar="NAME",
+        help="Rodar o worker de UMA instância neste processo (uso do multi-instância)",
+    )
+    parser.add_argument(
+        "--only",
+        default=None,
+        help="Lista de tasks habilitadas para o --serve (separadas por vírgula)",
+    )
+    parser.add_argument(
         "--start",
         metavar="NAME",
         help="Iniciar uma instância LDPlayer e esperar o ADB ficar online",
@@ -278,12 +445,16 @@ def main() -> int:
     args = parser.parse_args()
 
     config = load_config()
+    if args.serve:
+        return cmd_serve(config, args.serve, args.only)
     if args.doctor:
         return cmd_doctor(config, deep=not args.quick)
     if args.start:
         return cmd_start(config, args.start, args.start_timeout)
     if args.run:
         return cmd_run(config, args.run, args.max_seconds)
+    if args.run_all:
+        return cmd_run_all(config, args.max_seconds)
     if args.probe is not None:
         return cmd_probe(config, args.probe or None)
     if args.screenshot is not None:

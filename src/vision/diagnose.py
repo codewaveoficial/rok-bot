@@ -79,7 +79,7 @@ def diagnose_screenshot(
     try:
         from src.vision.close_button import find_close_button, looks_like_promo_panel
 
-        if looks_like_promo_panel(screenshot):
+        if ctx.has_blocking_overlay(screenshot) and looks_like_promo_panel(screenshot):
             lines.append("Tela: popup de evento/loja (painel colorido, fundo escurecido)")
         hit = find_close_button(screenshot)
         if hit is not None:

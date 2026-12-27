@@ -86,6 +86,19 @@ class GatherTask(BaseTask):
             label = GATHER_RESOURCE_LABELS.get(resource, resource)
             ctx.log(f"Fila {idx}/{len(queues)}: {label} nível {target}")
 
+            if idx > 1:
+                # Depois de enviar uma marcha o jogo pode animar ou abrir popup.
+                # Garante tela limpa e vista de mapa antes da próxima fila.
+                ctx.wait(0.8)
+                if ctx.has_blocking_overlay(ctx.shot(refresh=True)):
+                    ctx.clear_ui(rounds=2)
+                if not self._ensure_on_map(ctx):
+                    ctx.log(
+                        f"Fila {idx}: não consegui garantir o mapa — "
+                        "cancelando as filas restantes."
+                    )
+                    break
+
             # Se não achar campo no nível pedido, tenta os níveis abaixo até o 1.
             cancel_rest = False
             for level in levels_to_try(target):
@@ -149,40 +162,66 @@ class GatherTask(BaseTask):
 
     # ------------------------------------------------------------------ lupa
     def _open_search(self, ctx: TaskContext) -> bool:
-        """Sempre clica a lupa, salvo se o template BUSCAR já estiver no painel.
+        """Abre o painel de busca (lupa); reclica uma vez se não abrir.
+
+        Retorna False quando o painel não abre. Antes retornava True mesmo sem
+        painel, e a fila seguinte (2ª/3ª) clicava às cegas no mapa (nível, BUSCAR,
+        REUNIR em coordenadas de layout) e acabava voltando para a cidade.
 
         A detecção por cor de BUSCAR dá falso positivo no mapa — não usar para pular.
         """
-        shot = ctx.shot(refresh=True)
-
-        if self._buscar_template_hit(ctx, shot) is not None:
-            ctx.log("Coleta: painel de busca já aberto (template BUSCAR).")
-            return True
-
-        lupa = self._find_lupa_point(ctx, shot)
-        if lupa is not None:
-            ctx.log(f"Coleta: clicando lupa em ({lupa[0]},{lupa[1]}).")
-            ctx.tap_xy(lupa[0], lupa[1], "lupa")
-        else:
-            w, h = ctx.size(shot)
-            lx, ly = int(w * 0.045), int(h * 0.72)
-            ctx.log(f"Coleta: lupa [layout] em ({lx},{ly}).")
-            ctx.tap_xy(lx, ly, "lupa [layout]")
-        ctx.wait(1.05)
-
-        for _ in range(7):
+        for attempt in range(2):
             shot = ctx.shot(refresh=True)
-            if self._buscar_template_hit(ctx, shot) is not None:
-                ctx.log("Coleta: painel de busca aberto (template BUSCAR).")
-                return True
-            # Depois de clicar a lupa, aceita visão forte (barra+slider / buscar cor)
-            if looks_like_search_panel(shot) and self._resource_bar_visible(ctx, shot):
-                ctx.log("Coleta: painel de busca aberto (visão).")
-                return True
-            ctx.wait(0.30)
 
-        ctx.log("Coleta: painel não confirmado — seguindo após clique na lupa.")
-        return True
+            if self._buscar_template_hit(ctx, shot) is not None:
+                if attempt == 0:
+                    ctx.log("Coleta: painel de busca já aberto (template BUSCAR).")
+                return True
+
+            lupa = self._find_lupa_point(ctx, shot)
+            if lupa is not None:
+                if attempt == 0:
+                    ctx.log(f"Coleta: clicando lupa em ({lupa[0]},{lupa[1]}).")
+                ctx.tap_xy(
+                    lupa[0], lupa[1], "lupa" if attempt == 0 else "lupa (retry)"
+                )
+            else:
+                w, h = ctx.size(shot)
+                lx, ly = int(w * 0.045), int(h * 0.72)
+                if attempt == 0:
+                    ctx.log(f"Coleta: lupa [layout] em ({lx},{ly}).")
+                ctx.tap_xy(
+                    lx,
+                    ly,
+                    "lupa [layout]" if attempt == 0 else "lupa (retry) [layout]",
+                )
+            ctx.wait(1.05)
+
+            for _ in range(7):
+                shot = ctx.shot(refresh=True)
+                if self._buscar_template_hit(ctx, shot) is not None:
+                    ctx.log("Coleta: painel de busca aberto (template BUSCAR).")
+                    return True
+                # Depois de clicar a lupa, aceita visão forte (barra+slider / buscar cor)
+                if looks_like_search_panel(shot) and self._resource_bar_visible(ctx, shot):
+                    ctx.log("Coleta: painel de busca aberto (visão).")
+                    return True
+                # Botão − do nível visível = painel aberto mesmo sem a barra de recursos
+                if (
+                    self._find_level_template(
+                        ctx, shot, "search_minus", prefer_left=True
+                    )
+                    is not None
+                ):
+                    ctx.log("Coleta: painel de busca aberto (−/+).")
+                    return True
+                ctx.wait(0.30)
+
+            if attempt == 0:
+                ctx.log("Coleta: painel de busca não confirmou — tentando a lupa de novo.")
+
+        ctx.log("Coleta: painel de busca não abriu após 2 tentativas.")
+        return False
 
     def _buscar_template_hit(
         self, ctx: TaskContext, shot: np.ndarray
@@ -701,14 +740,16 @@ class GatherTask(BaseTask):
         if last_ready:
             ctx.log(
                 f"Fila {queue_no}: painel de marcha continua aberto — "
-                "não confirmei o envio (não vou cancelar as outras filas)."
+                "não confirmei o envio (as demais seguem)."
             )
-        else:
-            ctx.log(
-                f"Fila {queue_no}: MARCHAR desabilitado após o clique — "
-                "sem tropas nesta fila (as demais seguem)."
-            )
-        return "fail"
+            return "fail"
+        # Botão cinza até o fim do timeout = jogo recusou (sem tropa ou sem
+        # vaga de marcha). Não adianta repetir o fluxo nas filas seguintes.
+        ctx.log(
+            f"Fila {queue_no}: MARCHAR desabilitado após o clique — "
+            "sem tropas/marcha livre; cancelando as filas restantes."
+        )
+        return "no_troops"
 
     def _find_novas_tropas(
         self, ctx: TaskContext, *, w: int, h: int

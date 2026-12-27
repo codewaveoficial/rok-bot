@@ -579,17 +579,30 @@ class TaskContext:
             return False
 
     def close_train_panel(self) -> bool:
-        """Fecha o painel de treino pelo X do modal (zona segura)."""
+        """Fecha o painel de treino: volta do Android primeiro, X como fallback.
+
+        O X do painel fica na faixa superior da tela (y ≈ 68–86 px), onde a
+        guarda de HUD bloqueava o toque; por isso o painel ficava residual e
+        atrapalhava o campo seguinte. O back do Android fecha de forma
+        confiável (validado no LDPlayer).
+        """
         shot = self.shot(refresh=True)
         if not self.is_train_panel(shot):
             return False
-        # X branco no canto superior-direito do painel de treino
+        try:
+            self.device.back()
+            self.wait(0.45)
+            if not self.is_train_panel(self.shot(refresh=True)):
+                return True
+        except Exception:
+            pass
+        # Fallback: X branco no canto superior-direito do painel (ignora guarda)
         for nx, ny, label in (
             (0.885, 0.105, "X treino"),
             (0.870, 0.120, "X treino 2"),
             (0.900, 0.095, "X treino 3"),
         ):
-            self.tap_ratio(nx, ny, label)
+            self.tap_ratio(nx, ny, label, ignore_hud_guard=True)
             self.wait(0.35)
             if not self.is_train_panel(self.shot(refresh=True)):
                 return True
@@ -598,14 +611,20 @@ class TaskContext:
     def _looks_like_overlay(self, shot: np.ndarray) -> bool:
         if self.is_train_panel(shot):
             return False  # treino não conta como popup bloqueante genérico
-        return (
+        if (
             self.is_exit_dialog(shot)
             or self._looks_like_reward_modal(shot)
             or self._looks_like_blue_panel(shot)
             or self._looks_like_alliance_chat(shot)
             or self._looks_like_parchment_panel(shot)
-            or looks_like_promo_panel(shot)
-        )
+        ):
+            return True
+        # Popup promocional (evento/loja): a heurística de painel colorido dava
+        # falso positivo no mapa, que o bot passava a tratar como overlay. Só
+        # considera promo quando NÃO há HUD forte de mapa (lupa/castelo).
+        if self._find_search_lupa(shot) is not None or self._has_castle_button(shot):
+            return False
+        return looks_like_promo_panel(shot)
 
     def _looks_like_modal(self, shot: np.ndarray) -> bool:
         return self._looks_like_overlay(shot)
@@ -667,6 +686,22 @@ class TaskContext:
         shot = screenshot if screenshot is not None else self.shot()
         if self.is_loading_screen(shot):
             return False
+        # Painel de marcha/busca NÃO é o diálogo "Sair do jogo?": a heurística
+        # de botão vermelho+azul dava falso positivo e o clear_ui tocava
+        # "CANCELAR sair" (768,432) dentro do painel de marcha.
+        try:
+            from src.vision.gather_ui import (
+                is_search_panel_really_open,
+                march_button_present,
+                march_panel_open,
+            )
+
+            if march_panel_open(shot) or march_button_present(shot) is not None:
+                return False
+            if is_search_panel_really_open(shot, getattr(self, "matcher", None)):
+                return False
+        except Exception:
+            pass
         h, w = shot.shape[:2]
         left = shot[int(h * 0.55) : int(h * 0.66), int(w * 0.32) : int(w * 0.48)]
         right = shot[int(h * 0.55) : int(h * 0.66), int(w * 0.52) : int(w * 0.68)]
@@ -878,6 +913,19 @@ class TaskContext:
 
             overlay = self._looks_like_overlay(shot)
             if overlay:
+                # Popups de evento/loja: o X por cor/forma erra o alvo e toca em
+                # botões de compra (gemas). O back do Android fecha com segurança.
+                from src.vision.close_button import looks_like_promo_panel
+
+                if looks_like_promo_panel(shot):
+                    try:
+                        self.device.back()
+                        acted = True
+                        self.log("Popup de evento/loja — back do Android")
+                        self.wait(0.5)
+                        continue
+                    except Exception:
+                        pass
                 red_x = self.find_red_close_button(shot)
                 if red_x is not None:
                     self.tap_xy(red_x[0], red_x[1], "X vermelho")
@@ -903,12 +951,23 @@ class TaskContext:
                     continue
                 # Fallback seguro: X de modal (abaixo da barra de recursos/gemas)
                 nx, ny, label = CLOSE_POINTS[i % len(CLOSE_POINTS)]
-                if ny < 0.14 or (ny < 0.16 and nx > 0.70):
+                if not (ny < 0.14 or (ny < 0.16 and nx > 0.70)):
+                    self.tap_ratio(nx, ny, label)
+                    acted = True
+                    self.wait(0.4)
+                else:
                     self.log(f"Ignorando clique perigoso perto da HUD: {label}")
-                    break
-                self.tap_ratio(nx, ny, label)
-                acted = True
-                self.wait(0.4)
+
+                # Último recurso: back do Android — fecha popups de evento/loja
+                # empilhados (ex.: "ESPECIAIS DA FORJA" -> "Oferta Especial").
+                if self._looks_like_overlay(self.shot(refresh=True)):
+                    try:
+                        self.device.back()
+                        acted = True
+                        self.log("Popup persistiu — back do Android")
+                        self.wait(0.5)
+                    except Exception:
+                        pass
                 continue
 
             # Cidade/mapa limpos: nao clicar nada
@@ -1008,27 +1067,9 @@ class TaskContext:
         return False
 
     def prepare_city_view(self, *, zoom: bool | None = None) -> bool:
-        # Coleta-only: não precisa de zoom; mas NÃO assume mapa sem lupa/castelo
-        tasks = self.config.get("tasks") or {}
-        gather_only = bool(tasks.get("gather")) and not bool(tasks.get("upgrade"))
-        if gather_only:
-            shot = self.shot(refresh=True)
-            vision = self._view_kind_vision(shot)
-            strong_map = (
-                self._find_search_lupa(shot) is not None or self._has_castle_button(shot)
-            )
-            if vision == "map" and not strong_map:
-                vision = "city"
-            if vision in {"city", "map"}:
-                self.fix_view(vision)
-            else:
-                self.fix_view("city")
-                vision = "city"
-            self.log(f"Modo coleta — vista: {vision} (sem forçar zoom).")
-            self.city_view_ready = True
-            self._zoom_applied = False
-            return True
-
+        # Sempre garante a vista da CIDADE. O antigo atalho "gather_only"
+        # (gather ligado + upgrade desligado) pulava o go_city e fazia o
+        # treino rodar com a vista do mapa — removido.
         shot = self.shot(refresh=True)
         if self.is_loading_screen(shot):
             self.log("Carregando — prepare_city_view adiado.")

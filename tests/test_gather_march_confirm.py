@@ -122,8 +122,8 @@ def test_await_march_sent_retries_once_then_fail() -> None:
     assert len([t for t in ctx.taps if "repetir" in t[2]]) == 1
 
 
-def test_await_march_sent_disabled_button_does_not_cancel_other_queues() -> None:
-    """Botão cinza após o clique não pode derrubar as outras filas."""
+def test_await_march_sent_disabled_button_reports_no_troops() -> None:
+    """Botão cinza até o fim do timeout = sem tropa/marcha livre (cancela as demais)."""
     grey = _draw_march(_blank(), *MARCH_BUTTON, color=(150, 150, 150))
     ctx = _Ctx([grey])
     result = GatherTask()._await_march_sent(
@@ -135,7 +135,7 @@ def test_await_march_sent_disabled_button_does_not_cancel_other_queues() -> None
         timeout_s=0.2,
         retry_after_s=0.05,
     )
-    assert result == "fail"
+    assert result == "no_troops"
     assert ctx.taps == []
 
 

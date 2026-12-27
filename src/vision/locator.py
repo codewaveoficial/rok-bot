@@ -159,11 +159,12 @@ class Locator:
         threshold: float,
         offset_x: int,
         offset_y: int,
+        scales: tuple[float, ...] | None = None,
     ) -> list[MatchResult]:
         found: list[MatchResult] = []
         th, tw = template_bgr.shape[:2]
         hh, hw = haystack_bgr.shape[:2]
-        for scale in self.scales:
+        for scale in (self.scales if scales is None else scales):
             sw = max(8, int(tw * scale))
             sh = max(8, int(th * scale))
             if sh > hh or sw > hw:
@@ -241,11 +242,13 @@ class Locator:
         crop, ox, oy = self._crop_roi(screenshot_rgb, roi)
         haystack = cv2.cvtColor(crop, cv2.COLOR_RGB2BGR)
         matches = self._match_scaled(haystack, template_bgr, name, thr, ox, oy)
-        # se ROI falhou, tenta tela inteira uma vez
+        # Se a ROI falhou, tenta a tela inteira UMA vez e só na escala 1.0:
+        # com 5 escalas em tela cheia cada busca custava ~2s e o ciclo ficava
+        # lentíssimo em multi-instância (dois workers disputando CPU).
         if not matches and roi is not None:
             haystack_full = cv2.cvtColor(screenshot_rgb, cv2.COLOR_RGB2BGR)
             matches = self._match_scaled(
-                haystack_full, template_bgr, name, thr, 0, 0
+                haystack_full, template_bgr, name, thr, 0, 0, scales=(1.0,)
             )
         matches.sort(key=lambda m: m.score, reverse=True)
         return self._nms(matches, limit=limit)

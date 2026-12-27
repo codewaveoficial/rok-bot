@@ -49,12 +49,15 @@ class InstanceWorker(threading.Thread):
         config: dict[str, Any],
         stop_event: threading.Event,
         log: LogFn,
+        task_flags: dict[str, bool] | None = None,
     ) -> None:
         super().__init__(daemon=True)
         self.instance = instance
         self.config = config
         self.stop_event = stop_event
         self.log_fn = log
+        # Flags por instância (multi-instance). None = usa config["tasks"].
+        self.task_flags = dict(task_flags) if task_flags is not None else None
         self.paused_captcha = False
         self.loops_on_character = 0
         self.idle_streak = 0
@@ -73,6 +76,9 @@ class InstanceWorker(threading.Thread):
         char_tasks = (character_cfg or {}).get("tasks") or {}
         if task_name in char_tasks:
             return bool(char_tasks[task_name])
+        if self.task_flags is not None:
+            # Flags explícitas por instância: só roda o que foi habilitado.
+            return bool(self.task_flags.get(task_name, False))
         return bool((self.config.get("tasks") or {}).get(task_name, True))
 
     def _group_tasks(self, character_cfg: dict[str, Any]):

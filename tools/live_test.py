@@ -1,0 +1,84 @@
+"""Harness de teste ao vivo do Rok Bot (não altera config.json).
+
+Uso:
+  python tools/live_test.py --tasks train --seconds 90
+  python tools/live_test.py --tasks gather --seconds 90 --instance leidian0
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.adb.ldplayer import parse_emulator_instances  # noqa: E402
+from src.config import load_config  # noqa: E402
+from src.engine.worker import InstanceWorker  # noqa: E402
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--tasks", default="train", help="lista separada por vírgula")
+    ap.add_argument("--seconds", type=float, default=60.0)
+    ap.add_argument("--instance", default=None)
+    ap.add_argument("--dump-stack", action="store_true", help="despeja stack se travar")
+    args = ap.parse_args()
+
+    config = load_config()
+    # Acelera o ciclo para testes ao vivo
+    config["idle_sleep_s"] = 4.0
+    config["idle_after_cycles"] = 1
+    config["loop_sleep_s"] = 1.5
+    config["min_delay_ms"] = 250
+    config["max_delay_ms"] = 500
+    enabled = {t.strip() for t in args.tasks.split(",") if t.strip()}
+    for k in list((config.get("tasks") or {}).keys()):
+        config["tasks"][k] = k in enabled
+    # também reflete em modules para o worker/zoom
+    for k, entry in (config.get("modules") or {}).items():
+        if isinstance(entry, dict):
+            entry["enabled"] = k in enabled
+
+    instances = parse_emulator_instances(config)
+    if not instances:
+        print("nenhuma instância")
+        return 1
+    target = instances[0]
+    if args.instance:
+        for i in instances:
+            if i.name == args.instance or i.display_name == args.instance:
+                target = i
+    print(f"[harness] instância={target.name} ({target.display_name}) tasks={sorted(enabled)}")
+    print(f"[harness] serial={target.serial}")
+
+    stop = threading.Event()
+    logs: list[str] = []
+
+    def log(inst: str, msg: str) -> None:
+        line = f"[{inst}] {msg}"
+        try:
+            print(line, flush=True)
+        except UnicodeEncodeError:
+            print(line.encode("ascii", "replace").decode("ascii"), flush=True)
+        logs.append(line)
+
+    worker = InstanceWorker(target, config, stop, log)
+    worker.start()
+    if args.dump_stack:
+        import faulthandler
+
+        faulthandler.dump_traceback_later(max(5.0, args.seconds * 0.65), repeat=True)
+    time.sleep(args.seconds)
+    stop.set()
+    worker.join(timeout=10)
+    print(f"[harness] fim. {len(logs)} linhas de log.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
