@@ -714,8 +714,12 @@ class GatherTask(BaseTask):
                 return "fail"
             shot = ctx.shot(refresh=True)
             if not march_panel_open(shot):
-                ctx.log(f"Fila {queue_no}: marcha enviada ({label} nv.{level}).")
-                return "sent"
+                # Confirma em dois frames: o painel pode estar só animando o
+                # fechamento e o go_city() seguinte ainda o veria como overlay.
+                ctx.wait(0.35)
+                if not march_panel_open(ctx.shot(refresh=True)):
+                    ctx.log(f"Fila {queue_no}: marcha enviada ({label} nv.{level}).")
+                    return "sent"
 
             last_ready = march_button_is_ready(shot)
             elapsed = time.monotonic() - started

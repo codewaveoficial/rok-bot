@@ -135,6 +135,13 @@ Cada linha do console recebe um nível automático e um ícone:
 - **Exportar** grava todas as linhas em `logs/console_export_<data>.txt`.
 - No disco: `logs/console.log` (tudo) e `logs/errors.log` (só erro/aviso) — mande
   esse arquivo junto com um print quando for reportar um problema.
+- **Diagnóstico de popup falso**: quando o bot acha que há um popup, o console
+  mostra qual detector disparou, ex. `clear_ui: overlay detectado por 'parchment'`.
+  Se isso aparecer com o jogo **no mapa**, envie a linha junto do print — ela diz
+  exatamente qual heurística precisa ser ajustada.
+- **Zona de eventos protegida**: cliques de "fechar" na faixa superior da tela só
+  acontecem se houver um painel detectado ou fundo claro em volta. Assim o bot não
+  abre a loja/evento ao tentar fechar um popup.
 
 ### Fluxo recomendado
 
@@ -149,6 +156,34 @@ Cada linha do console recebe um nível automático e um ícone:
 7. Marque os módulos desejados e clique em **Iniciar**
 
 ---
+
+## Testar um módulo por vez (CLI)
+
+Cada módulo pode ser executado sozinho, com o checklist do que ele precisa antes
+de tocar na tela:
+
+```bash
+python -m src.cli --module gather          # pré-requisitos + 1 execução
+python -m src.cli --module train Farm_1    # em uma instância específica
+python -m src.cli --module upgrade         # mostra ✖ do que falta calibrar
+```
+
+Saída típica:
+
+```
+== Módulo upgrade (Sobe prédios) ==
+Pré-requisitos:
+  ✖ Prefeitura marcada — Marque a Prefeitura na aba Construções.
+
+BLOQUEADO — corrija os itens ✖ acima e rode de novo.
+```
+
+- `✔` pronto · `⚠` funciona, mas fica menos confiável · `✖` impede o módulo de rodar.
+- Módulos sem template: `popups`, `city_collect`, `alliance`, `barbarians`, `gather`.
+- Módulos que precisam de calibração/template: `train`, `upgrade`, `research`, `heal`,
+  `scout`, `vip_tavern` (o comando diz exatamente o que falta).
+- No bot rodando, o console mostra o mesmo motivo quando um módulo fica parado:
+  `… Pesquisa (Academia): Template research: Capture o botão PESQUISAR…`
 
 ## Teste módulo a módulo
 

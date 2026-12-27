@@ -418,7 +418,9 @@ def find_reunir_button_debug(
 
     dbg: list[str] = []
     h, w = shot.shape[:2]
-    x0, y0 = int(w * 0.22), int(h * 0.22)
+    # O card do nó fica na metade de baixo: a faixa 0.22–0.34 é a barra de
+    # eventos do topo, que já fez o bot "reunir" num ícone de evento.
+    x0, y0 = int(w * 0.22), int(h * 0.34)
     x1, y1 = int(w * 0.92), int(h * 0.88)
     region = shot[y0:y1, x0:x1]
     if region.size == 0:
