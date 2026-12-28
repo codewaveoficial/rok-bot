@@ -31,7 +31,7 @@
     "city_collect": true,
     "quests": false,
     "vip_tavern": false,
-    "alliance": false,
+    "alliance": true,
     "upgrade": false,
     "research": false,
     "train": true,

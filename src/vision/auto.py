@@ -117,17 +117,27 @@ def find_upgrade_arrows(shot: np.ndarray) -> list[AutoHit]:
 
 
 def find_help_badges(shot: np.ndarray) -> list[AutoHit]:
-    h, w = shot.shape[:2]
-    y0, x0 = int(h * 0.82), int(w * 0.78)
-    region = shot[y0:, x0 : int(w * 0.98)]
-    if region.size == 0:
+    """Botão de Ajuda da Aliança (aperto de mão) com ajuda pendente.
+
+    Antes era só "qualquer vermelho no canto inferior direito": pegava o badge
+    "..." do menu azul (que não é ajuda) e, no leidian0, até dividia o badge
+    "2" em dois pontos. Agora usa o template do aperto de mão (embutido);
+    devolve o centro do botão — não o ponto do badge.
+    """
+    from src.vision.alliance_help import find_alliance_help
+
+    button = find_alliance_help(shot)
+    if button is None:
         return []
-    r = region[:, :, 0].astype(np.int16)
-    g = region[:, :, 1].astype(np.int16)
-    b = region[:, :, 2].astype(np.int16)
-    mask = (r > 185) & (g < 85) & (b < 85)
-    pts = _blobs(mask, min_pixels=12, cell=16, limit=2, x0=x0, y0=y0)
-    return [AutoHit(ActionKind.HELP_BADGE.value, x, y, 0.9, "color") for x, y in pts]
+    return [
+        AutoHit(
+            ActionKind.HELP_BADGE.value,
+            button.x,
+            button.y,
+            button.score,
+            "template",
+        )
+    ]
 
 
 def find_blue_button(

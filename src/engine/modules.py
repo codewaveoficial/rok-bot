@@ -71,7 +71,7 @@ MODULES: tuple[BotModule, ...] = (
               "parcial", "Templates quest/daily_quest"),
     BotModule("vip_tavern", "VIP / Taverna", "vip_tavern", "city", False,
               "Baú do VIP e taverna", "parcial", "Templates vip_chest/tavern_*"),
-    BotModule("alliance", "Aliança", "alliance", "city", False, "Ajuda de aliança",
+    BotModule("alliance", "Aliança", "alliance", "city", False, "Ajuda da aliança (1 toque ajuda todos)",
               "pronto", "Nenhum"),
     BotModule(
         "gather",

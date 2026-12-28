@@ -460,8 +460,14 @@ class TaskContext:
         return [(h.x, h.y) for h in vision_auto.find_upgrade_arrows(shot)]
 
     def find_help_icons(self, screenshot: np.ndarray | None = None) -> list[tuple[int, int]]:
+        """Botão de Ajuda da Aliança (aperto de mão) se houver ajuda pendente."""
+        from src.vision.alliance_help import find_alliance_help
+
         shot = screenshot if screenshot is not None else self.shot()
-        return [(h.x, h.y) for h in vision_auto.find_help_badges(shot)]
+        button = find_alliance_help(
+            shot, game_language=str(self.config.get("game_language", "pt"))
+        )
+        return [(button.x, button.y)] if button is not None else []
 
     def _filter_bubble_row(self, points: list[tuple[int, int]]) -> list[tuple[int, int]]:
         """Remove falso positivo em fileira horizontal (muralha/UI)."""

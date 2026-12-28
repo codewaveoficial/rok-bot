@@ -30,7 +30,7 @@ DEFAULTS: dict[str, Any] = {
         "city_collect": True,
         "quests": False,
         "vip_tavern": False,
-        "alliance": False,
+        "alliance": True,
         "upgrade": False,
         "research": False,
         "train": True,

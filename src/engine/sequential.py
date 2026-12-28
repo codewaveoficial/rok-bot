@@ -288,9 +288,30 @@ def prepare_instance(
                 # iniciava o worker no login (e o bot clicava no diagnóstico
                 # de rede achando que era o widget de marchas).
                 if ctx._has_builder_hammer(shot) or ctx._map_hud(shot):
-                    if login_taps:
-                        log(inst.name, "Entrou no jogo.")
-                    break
+                    # Confirma em 2 leituras: durante o boot a tela pode piscar
+                    # a cidade e voltar para login/loading. Um único quadro
+                    # fazia a preparação sair cedo e o worker começava no login.
+                    stable = True
+                    for _ in range(2):
+                        if stop_event.wait(1.5):
+                            return False
+                        probe = device.screenshot()
+                        if (
+                            find_login_start(probe, game_language=lang) is not None
+                            or ctx.is_loading_screen(probe)
+                            or screen_says_loading(probe)
+                            or not (
+                                ctx._has_builder_hammer(probe) or ctx._map_hud(probe)
+                            )
+                        ):
+                            stable = False
+                            shot = probe
+                            break
+                    if stable:
+                        if login_taps:
+                            log(inst.name, "Entrou no jogo.")
+                        break
+                    continue
             except Exception:
                 break
         except Exception:

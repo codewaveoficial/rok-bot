@@ -94,8 +94,10 @@ def module_requirements(
         return [
             Requirement(
                 OK,
-                "Visão do badge de ajuda",
-                "Detecta o badge de ajuda de aliança por cor (sem template).",
+                "Visão do botão de ajuda",
+                "Detecta o aperto de mão da Ajuda da Aliança (template embutido), "
+                "toca e confirma pelo toast 'Você ajudou todos os membros.' e pelo "
+                "desaparecimento do botão.",
             )
         ]
 

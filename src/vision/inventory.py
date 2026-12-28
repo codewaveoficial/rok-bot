@@ -20,7 +20,6 @@ CRITICAL_TEMPLATES: tuple[str, ...] = (
     "search",
     "gather",
     "march",
-    "alliance_help",
     "quest",
     "heal",
     "map_button",

@@ -432,7 +432,7 @@ class InstanceWorker(threading.Thread):
             works.append("prédios calibrados")
         works.append("coleta na cidade (ícones das bolhas embutidos)")
         works.append("upgrade por seta verde")
-        works.append("ajuda por badge")
+        works.append("ajuda da aliança (aperto de mão)")
         works.append("zoom/cliques Win32")
         self.log("Sem templates ainda funciona: " + ", ".join(works))
 

@@ -17,7 +17,7 @@ def test_status_splits_present_and_missing() -> None:
     assert "close" in status.present
     assert "gather" in status.present
     assert "confirm" in status.missing
-    assert status.ratio == "2/11"
+    assert status.ratio == "2/10"
     assert not status.ok
 
 
