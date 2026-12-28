@@ -134,6 +134,7 @@ def _patch(monkeypatch, *, buscar, lupa=(60, 541), minus=False):
     )
     monkeypatch.setattr(task, "_resource_bar_visible", lambda ctx, shot: False)
     monkeypatch.setattr("src.tasks.gather.looks_like_search_panel", lambda shot: False)
+    monkeypatch.setattr(task, "_save_reunir_debug", lambda *a, **k: None)
     return task
 
 
@@ -142,9 +143,134 @@ def test_open_search_returns_false_when_panel_never_opens(monkeypatch) -> None:
     task = _patch(monkeypatch, buscar=None, minus=False)
     ctx = _FakeCtx()
     assert task._open_search(ctx) is False
-    # Tentou a lupa duas vezes (retry)
-    assert sum(1 for _x, _y, lab in ctx.taps if lab.startswith("lupa")) == 2
-    assert any("não abriu após 2 tentativas" in m for m in ctx.logs)
+    # Tentou a lupa três vezes (2 retries)
+    assert sum(1 for _x, _y, lab in ctx.taps if lab.startswith("lupa")) == 3
+    assert any("não abriu após 3 tentativas" in m for m in ctx.logs)
+
+
+def test_open_search_layout_fallback_uses_real_lupa_position(monkeypatch) -> None:
+    """Fallback de layout da lupa tem de cair no botão real (60, 541).
+
+    Regressão ao vivo: logo após abrir o mapa, template e cor falharam e o
+    fallback antigo (57, 518) errava o botão; a 1ª fila de coleta falhava.
+    """
+    from src.tasks.gather import LUPA_LAYOUT
+
+    assert int(1280 * LUPA_LAYOUT[0]) == 60
+    assert int(720 * LUPA_LAYOUT[1]) == 541
+    task = _patch(monkeypatch, buscar=None, minus=False, lupa=None)
+    ctx = _FakeCtx()
+    assert task._open_search(ctx) is False
+    lupa_taps = [(x, y) for x, y, lab in ctx.taps if lab.startswith("lupa")]
+    assert lupa_taps == [(60, 541), (60, 541), (60, 541)]
+
+
+def test_open_search_waits_for_lupa_hud_before_layout(monkeypatch) -> None:
+    """Mapa recém-aberto: espera a lupa aparecer em vez de clicar às cegas."""
+    from src.tasks.gather import GatherTask
+
+    task = GatherTask()
+    calls = {"n": 0}
+
+    def fake_lupa(ctx, shot):
+        calls["n"] += 1
+        return (60, 541) if calls["n"] >= 2 else None
+
+    monkeypatch.setattr(task, "_find_lupa_point", fake_lupa)
+    monkeypatch.setattr(task, "_buscar_template_hit", lambda ctx, shot: None)
+    monkeypatch.setattr(
+        task,
+        "_find_level_template",
+        lambda ctx, shot, name, prefer_left=True: (499, 418),
+    )
+    monkeypatch.setattr(task, "_resource_bar_visible", lambda ctx, shot: False)
+    monkeypatch.setattr("src.tasks.gather.looks_like_search_panel", lambda shot: False)
+    ctx = _FakeCtx()
+    assert task._open_search(ctx) is True
+    assert calls["n"] >= 2  # esperou e reencontrou a lupa
+    assert ctx.taps[0][:2] == (60, 541)
+    assert ctx.taps[0][2] == "lupa"  # não caiu no fallback [layout]
+
+
+def test_open_search_refuses_to_tap_layout_when_map_not_confirmed(monkeypatch) -> None:
+    """Trava: sem HUD de mapa, não clica em (60,541) — na cidade é o martelo."""
+    task = _patch(monkeypatch, buscar=None, minus=False, lupa=None)
+    ctx = _FakeCtx()
+    ctx._map_hud = lambda shot: False  # type: ignore[attr-defined]
+    assert task._open_search(ctx) is False
+    assert ctx.taps == []
+    assert any("mapa não confirmado" in m for m in ctx.logs)
+
+
+def test_search_and_march_skips_node_clicks_when_search_stays_open(monkeypatch) -> None:
+    """Painel aberto após BUSCAR = sem campo no nível; não clica em nós."""
+    task = GatherTask()
+    monkeypatch.setattr(
+        task, "_level_buttons", lambda ctx: ((449, 418), (730, 418), "template")
+    )
+    monkeypatch.setattr(
+        task, "_find_buscar_button", lambda ctx, shot: ((449, 487), "template/1.00")
+    )
+    monkeypatch.setattr(task, "_click_buscar_and_wait", lambda ctx, buscar, matcher: False)
+    located = {"n": 0}
+
+    def fake_locate(*_a, **_k):
+        located["n"] += 1
+        return None, ""
+
+    monkeypatch.setattr(task, "_locate_reunir", fake_locate)
+    ctx = _FakeCtx()
+    result = task._search_and_march(ctx, queue_no=1, label="Madeira", level=2)
+    assert result == "not_found"
+    assert located["n"] == 0
+    assert any("não fechou após BUSCAR" in m for m in ctx.logs)
+
+
+def test_wait_search_panel_closed_returns_true_when_panel_closes(monkeypatch) -> None:
+    """Painel que demora 2 frames para fechar (emulador lento) é aceito."""
+    import src.tasks.gather as gather_mod
+
+    frames = iter([True, True, False, False])
+    monkeypatch.setattr(
+        gather_mod,
+        "is_search_panel_really_open",
+        lambda shot, matcher=None: next(frames, False),
+    )
+    ctx = _FakeCtx()
+    assert GatherTask()._wait_search_panel_closed(ctx, None, timeout_s=2.0) is True
+
+
+def test_click_buscar_retries_same_point_and_never_clicks_color(monkeypatch) -> None:
+    """Regressão ao vivo (leidian1): retry do BUSCAR não pode clicar em 520,561.
+
+    Após BUSCAR o painel demorou >1,5 s para fechar; o retry antigo usava o
+    detector por cor e achava um blob azul errado. Agora reclicla no MESMO
+    ponto validado do BUSCAR.
+    """
+    task = GatherTask()
+    waits = {"n": 0}
+
+    def fake_wait(ctx, matcher, *, timeout_s):
+        waits["n"] += 1
+        return waits["n"] >= 2  # 1ª espera não fechou; 2ª fechou
+
+    monkeypatch.setattr(task, "_wait_search_panel_closed", fake_wait)
+    ctx = _FakeCtx()
+    assert task._click_buscar_and_wait(ctx, (641, 487), None) is True
+    assert [(x, y, lab) for x, y, lab in ctx.taps] == [
+        (641, 487, "BUSCAR"),
+        (641, 487, "BUSCAR retry"),
+    ]
+    assert any("fechou após BUSCAR" in m for m in ctx.logs)
+
+
+def test_click_buscar_gives_up_without_wrong_taps(monkeypatch) -> None:
+    task = GatherTask()
+    monkeypatch.setattr(task, "_wait_search_panel_closed", lambda ctx, matcher, *, timeout_s: False)
+    ctx = _FakeCtx()
+    assert task._click_buscar_and_wait(ctx, (641, 487), None) is False
+    assert all((x, y) == (641, 487) for x, y, _lab in ctx.taps)
+    assert len(ctx.taps) == 2
 
 
 def test_open_search_true_when_already_open(monkeypatch) -> None:

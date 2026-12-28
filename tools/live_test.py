@@ -33,6 +33,14 @@ def main() -> int:
         default=None,
         help="minutos de hibernação após a coleta (só neste teste; não altera config)",
     )
+    ap.add_argument(
+        "--wake-test",
+        type=float,
+        default=None,
+        metavar="SEGUNDOS",
+        help="teste do despertar: arma uma hibernação de N segundos no worker "
+        "logo após iniciar e observa 'Hibernação concluída — retomando'",
+    )
     args = ap.parse_args()
 
     config = load_config()
@@ -78,6 +86,16 @@ def main() -> int:
 
     worker = InstanceWorker(target, config, stop, log)
     worker.start()
+    if args.wake_test is not None:
+        wake = max(1.0, float(args.wake_test))
+
+        def _arm_hibernation() -> None:
+            # Só para teste: coloca o worker real em hibernação por N segundos,
+            # sem depender de uma coleta bem-sucedida (marchas cheias etc.).
+            worker._hibernate_until = time.monotonic() + wake
+            print(f"[harness] hibernação de teste armada por {wake:g}s", flush=True)
+
+        threading.Timer(4.0, _arm_hibernation).start()
     if args.dump_stack:
         import faulthandler
 

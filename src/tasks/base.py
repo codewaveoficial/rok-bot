@@ -21,6 +21,7 @@ from src.vision.layout import LAYOUT_1280x720
 from src.vision.locator import NO_LAYOUT_NAMES, Locator, Roi
 from src.vision.matcher import MatchResult, TemplateMatcher
 from src.vision.captcha import VerificationDetector
+from src.vision.screens import screen_says_loading
 from src.vision.screen_state import ScreenState, classify_screen
 
 LogFn = Callable[[str], None]
@@ -49,6 +50,10 @@ class TaskContext:
     _zoom_applied: bool = False
     _verification: VerificationDetector | None = None
     _debug_last: dict[str, float] = field(default_factory=dict)
+    # Espera pela HUD real do mapa após o clique no botão do mapa (boot a
+    # frio pode levar ~1 min); ver go_map/_wait_map_hud.
+    _MAP_HUD_TIMEOUT_S = 90.0
+    _MAP_HUD_RETRY_TIMEOUT_S = 60.0
 
     @property
     def locator(self) -> Locator:
@@ -434,17 +439,21 @@ class TaskContext:
         return blobs[:2]
 
     def find_resource_bubbles(self, screenshot: np.ndarray | None = None) -> list[tuple[int, int]]:
-        """Bolhas por cor (visao automatica). Template so como bonus."""
+        """Centros das bolhas de recurso da cidade (ícones com template)."""
+        return [(b.x, b.y) for b in self.find_city_bubbles(screenshot)]
+
+    def find_city_bubbles(self, screenshot: np.ndarray | None = None):
+        """Bolhas de recurso da cidade (com tipo do recurso e score).
+
+        Detecta os ícones de milho/madeira/pedra/ouro dentro do cartão da
+        bolha — funciona tanto no cartão bege quanto no branco.
+        """
+        from src.vision.city_bubbles import find_city_bubbles
+
         shot = screenshot if screenshot is not None else self.shot()
-        auto_hits = vision_auto.find_resource_bubbles(shot)
-        if auto_hits:
-            return [(h.x, h.y) for h in auto_hits]
-        templated: list[tuple[int, int]] = []
-        for name in ("resource_food", "resource_wood", "resource_stone", "resource_gold"):
-            match = self.matcher.find(shot, name)
-            if match:
-                templated.append(match.center)
-        return templated[:10]
+        return find_city_bubbles(
+            shot, game_language=str(self.config.get("game_language", "pt"))
+        )
 
     def find_upgrade_arrows(self, screenshot: np.ndarray | None = None) -> list[tuple[int, int]]:
         shot = screenshot if screenshot is not None else self.shot()
@@ -749,6 +758,27 @@ class TaskContext:
             return not looks_like_map_btn
         return False
 
+    def is_loading_or_splash(self, screenshot: np.ndarray | None = None) -> bool:
+        """Loading "Carregando X%" por visão OU OCR (barra quase vazia).
+
+        O OCR só roda quando NÃO há HUD de cidade/mapa na tela — no chat da
+        cidade pode aparecer a palavra "carregando" e não queremos pausar o
+        bot por causa disso.
+        """
+        shot = screenshot if screenshot is not None else self.shot()
+        if self.is_loading_screen(shot):
+            return True
+        try:
+            if (
+                self._has_builder_hammer(shot)
+                or self._map_hud(shot)
+                or self._has_map_city_toggle(shot)
+            ):
+                return False
+        except Exception:
+            pass
+        return screen_says_loading(shot)
+
     def is_exit_dialog(self, screenshot: np.ndarray | None = None) -> bool:
         shot = screenshot if screenshot is not None else self.shot()
         if self.is_loading_screen(shot):
@@ -849,6 +879,43 @@ class TaskContext:
             return False
         hit = self.find_ui(shot, ["city_button"], roi=Roi(0.0, 0.85, 0.18, 1.0))
         return hit is not None and float(hit.score) >= 0.80
+
+    def _map_hud(self, shot: np.ndarray) -> bool:
+        """Sinal visual FORTE de que o mapa está aberto.
+
+        - lupa de busca à esquerda (template search_lupa/search), ou
+        - botão castelo (city_button) no canto inferior esquerdo.
+
+        Só o martelo sumir NÃO é sinal de mapa: no boot a frio a HUD some
+        durante a transição e o toque no botão do mapa pode demorar dezenas
+        de segundos para ser processado. Assumir o mapa nesse intervalo fazia
+        a coleta clicar no layout da lupa (60,541), que na cidade cai sobre o
+        botão azul do martelo.
+
+        IMPORTANTE: usar só o match ESTRITO. O template ``search_lupa`` com
+        limiar folgado (0.68) casa com o botão do martelo na cidade (medido:
+        0.71–0.76) — foi o que fez o bot "confirmar" o mapa ainda na cidade e
+        abrir o menu Construir. No mapa real o ``_find_search_lupa`` (>=0.75)
+        ou o botão castelo confirmam.
+        """
+        return (
+            self._find_search_lupa(shot) is not None
+            or self._has_castle_button(shot)
+        )
+
+    def _wait_map_hud(self, timeout_s: float) -> tuple[bool, np.ndarray]:
+        """Espera a HUD do mapa aparecer; para cedo se o martelo (cidade) surgir."""
+        deadline = time.monotonic() + max(0.0, float(timeout_s))
+        shot = self.shot(refresh=True)
+        while True:
+            if self._map_hud(shot):
+                return True, shot
+            if self._has_builder_hammer(shot):
+                return False, shot
+            if time.monotonic() >= deadline:
+                return False, shot
+            self.wait(0.5)
+            shot = self.shot(refresh=True)
 
     def fix_view(self, kind: str) -> None:
         """Trava a vista após uma transição intencional (city/map)."""
@@ -1268,7 +1335,6 @@ class TaskContext:
                 self.log("Não estou na cidade — não abro o mapa.")
                 return False
 
-        had_hammer = self._has_builder_hammer(self.shot(refresh=True))
         self.log("Abrindo o mapa...")
         shot = self.shot(refresh=True)
         w, h = self.size(shot)
@@ -1292,39 +1358,40 @@ class TaskContext:
             self.log("Carregando mapa...")
             self.wait(0.8)
 
-        shot = self.shot(refresh=True)
-        hammer_now = self._has_builder_hammer(shot)
-
-        if had_hammer and not hammer_now:
+        # A HUD do mapa (lupa/castelo) pode demorar bastante no boot a frio.
+        # Só declaramos o mapa aberto com um sinal REAL da HUD; "o martelo
+        # sumiu" não basta (a cidade some durante a transição e o toque pode
+        # demorar ~1 min para ser processado pelo emulador lento).
+        opened, shot = self._wait_map_hud(self._MAP_HUD_TIMEOUT_S)
+        if opened:
             self.fix_view("map")
-            self.log("Mapa aberto (martelo sumiu).")
-            return True
-        if self._find_search_lupa(shot) or self._has_castle_button(shot):
-            self.fix_view("map")
-            self.log("Mapa aberto.")
-            return True
-        if hammer_now:
-            self.log("Ainda na cidade — retry no botão do mapa (baixo).")
-            self.tap_xy(map_x, map_y, "mapa [retry]")
-            self.wait(2.0)
-            shot = self.shot(refresh=True)
-            if not self._has_builder_hammer(shot):
-                self.fix_view("map")
-                self.log("Mapa aberto no retry.")
-                return True
-
-        if had_hammer and not self._has_builder_hammer(shot):
-            self.fix_view("map")
-            self.log("Mapa assumido após clique.")
+            self.log("Mapa aberto (HUD do mapa confirmada).")
             return True
 
-        # Último recurso: assume mapa se clicamos a partir da cidade
-        if had_hammer or kind == "city":
+        if not self._has_builder_hammer(shot):
+            # Sem martelo e sem HUD: transição/carregando. NÃO assumir o mapa.
+            self.log(
+                "HUD do mapa (lupa/castelo) não apareceu — não vou assumir o mapa; "
+                "tento de novo no próximo ciclo."
+            )
+            return False
+
+        # Ainda na cidade: o toque no botão do mapa não registrou. Tenta de novo.
+        self.log("Ainda na cidade — retry no botão do mapa (baixo).")
+        self.tap_xy(map_x, map_y, "mapa [retry]")
+        self.wait(2.0)
+        opened, shot = self._wait_map_hud(self._MAP_HUD_RETRY_TIMEOUT_S)
+        if opened:
             self.fix_view("map")
-            self.log("Mapa assumido (saída da cidade).")
+            self.log("Mapa aberto no retry (HUD confirmada).")
             return True
 
-        self.log("Falha ao confirmar mapa.")
+        if self._has_builder_hammer(shot):
+            self.log("Ainda na cidade após o retry — não consegui abrir o mapa.")
+        else:
+            self.log(
+                "HUD do mapa não apareceu após o retry — não vou assumir o mapa."
+            )
         return False
 
     def dismiss_popups(self, rounds: int = 3) -> bool:

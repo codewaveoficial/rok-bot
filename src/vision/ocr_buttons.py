@@ -33,6 +33,11 @@ def _tesseract_available() -> bool:
     return _TESS_OK
 
 
+def ocr_available() -> bool:
+    """True se o pytesseract/Tesseract estão disponíveis."""
+    return _tesseract_available()
+
+
 def _normalize(text: str) -> str:
     return (
         text.lower()
@@ -215,3 +220,53 @@ def find_text(
         if any(t == needle for t in tokens):
             return label, 0.85
     return None
+
+
+def read_text(
+    screenshot_rgb: np.ndarray,
+    *,
+    roi: object | None = None,
+    psm: int = 6,
+    max_width: int = 1100,
+    normalize: bool = True,
+) -> str:
+    """OCR livre de uma ROI (lista de textos, não só botões azuis).
+
+    Retorna o texto (normalizado: minúsculas, sem acentos) ou "" se o OCR
+    falhar/indisponível. Usado para ler os status do painel "Tropas"
+    (ex.: "Coleta 00:54:37", "A caminho de coletar").
+    """
+    if not _tesseract_available():
+        return ""
+    import pytesseract
+
+    h, w = screenshot_rgb.shape[:2]
+    x0 = y0 = 0
+    x1, y1 = w, h
+    if roi is not None and hasattr(roi, "x0"):
+        x0 = int(w * float(roi.x0))  # type: ignore[attr-defined]
+        y0 = int(h * float(roi.y0))  # type: ignore[attr-defined]
+        x1 = int(w * float(roi.x1))  # type: ignore[attr-defined]
+        y1 = int(h * float(roi.y1))  # type: ignore[attr-defined]
+    region = screenshot_rgb[y0:y1, x0:x1]
+    if region.size == 0:
+        return ""
+    gray = cv2.cvtColor(region, cv2.COLOR_RGB2GRAY)
+    if gray.shape[1] > max_width:
+        scale = max_width / float(gray.shape[1])
+        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    gray = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+    try:
+        with _OCR_LOCK:
+            text = pytesseract.image_to_string(
+                gray, lang="por+eng", config=f"--psm {psm}", timeout=OCR_TIMEOUT_S
+            )
+    except Exception:
+        try:
+            with _OCR_LOCK:
+                text = pytesseract.image_to_string(
+                    gray, config=f"--psm {psm}", timeout=OCR_TIMEOUT_S
+                )
+        except Exception:
+            return ""
+    return _normalize(text) if normalize else text

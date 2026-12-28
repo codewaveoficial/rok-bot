@@ -19,6 +19,8 @@ if str(ROOT) not in sys.path:
 
 from PIL import ImageGrab  # noqa: E402
 
+from gui_capture import capture_window  # noqa: E402
+
 # Isola a config ANTES de importar a GUI: load_config/save_config usam
 # src.config.CONFIG_PATH em tempo de execução.
 import src.config as config_mod  # noqa: E402
@@ -54,11 +56,16 @@ def _char(cfg: dict) -> dict:
 
 def _snap(name: str) -> None:
     try:
-        app.lift()
         app.update_idletasks()
-        x, y = app.winfo_rootx(), app.winfo_rooty()
-        w, h = app.winfo_width(), app.winfo_height()
-        shot = ImageGrab.grab(bbox=(x, y, x + w, y + h))
+        shot = None
+        try:
+            shot = capture_window(app)  # funciona mesmo coberta pelos emuladores
+        except Exception:
+            shot = None
+        if shot is None:
+            x, y = app.winfo_rootx(), app.winfo_rooty()
+            w, h = app.winfo_width(), app.winfo_height()
+            shot = ImageGrab.grab(bbox=(x, y, x + w, y + h))
         out = ROOT / "captures" / name
         shot.save(out)
         checks.append(f"screenshot {out} {shot.size}")
@@ -84,29 +91,60 @@ def _exercise() -> None:
         keys = [r["resource_key"] for r in rows]
         _check(keys == ["food", "wood", "stone", "gold"], f"ordem dos recursos {keys}")
 
-        # Estado inicial vindo do config (cópia): Madeira ativa nível 2.
-        by_key = {r["resource_key"]: r for r in rows}
-        _check(bool(by_key["wood"]["enabled"].get()), "Madeira marcada (config)")
-        _check(by_key["wood"]["level"].get() == "2", "Madeira nível 2 (config)")
-        _check(not bool(by_key["food"]["enabled"].get()), "Comida desmarcada (config)")
-        _check(app.hibernate_minutes.get() == "10", f"hibernação inicial=10 (achei {app.hibernate_minutes.get()!r})")
-        _check("Ligado" in app.hibernate_hint.cget("text"), "dica mostra Ligado")
+        # Estado inicial vem do config (cópia): o teste não assume quais
+        # recursos estão marcados nem o valor da hibernação.
+        from src.vision.gather_ui import resource_selection
 
-        # Marca Comida nível 5 (simula o usuário) e persiste.
+        initial = resource_selection(_char(_cfg())["gather_queues"])
+        initial_hib = float(_cfg().get("gather_hibernate_minutes", 10.0) or 0.0)
+        initial_hib_text = app._format_hibernate(initial_hib)
+        by_key = {r["resource_key"]: r for r in rows}
+        for key in ("food", "wood", "stone", "gold"):
+            exp = initial[key]
+            _check(
+                bool(by_key[key]["enabled"].get()) == bool(exp["enabled"]),
+                f"{key}: marcado inicial = {exp['enabled']} (config)",
+            )
+            _check(
+                by_key[key]["level"].get() == str(exp["level"]),
+                f"{key}: nível inicial = {exp['level']} (config)",
+            )
+        _check(
+            app.hibernate_minutes.get() == initial_hib_text,
+            f"hibernação inicial={initial_hib_text} (achei {app.hibernate_minutes.get()!r})",
+        )
+        _check(
+            ("Ligado" if initial_hib > 0 else "Desligado")
+            in app.hibernate_hint.cget("text"),
+            "dica inicial coerente com a config",
+        )
+
+        # Marca Comida nível 5 (simula o usuário) e persiste; Madeira não muda.
         by_key["food"]["enabled"].set(True)
         by_key["food"]["level"].set("5")
         app._on_gather_queue_changed()
         cfg = _cfg()
         q = _char(cfg)["gather_queues"]
+        qmap = {x["resource"]: x for x in q[:4]}
         _check(
-            [(x["resource"], x["level"], x["enabled"]) for x in q[:2]]
-            == [("food", 5, True), ("wood", 2, True)],
-            f"config salva com Comida T5 + Madeira T2: {q[:2]}",
+            bool(qmap["food"]["enabled"]) and qmap["food"]["level"] == 5,
+            f"config salva Comida T5: {qmap['food']}",
+        )
+        w0 = initial["wood"]
+        _check(
+            qmap["wood"]["enabled"] == bool(w0["enabled"])
+            and qmap["wood"]["level"] == int(w0["level"]),
+            f"Madeira preservada ao editar Comida: {qmap['wood']}",
         )
         _check("Comida T5" in app.gather_status.cget("text"), "status lista Comida T5")
-        _check("Madeira T2" in app.gather_status.cget("text"), "status lista Madeira T2")
+        if w0["enabled"]:
+            _check(
+                f"Madeira T{w0['level']}" in app.gather_status.cget("text"),
+                f"status lista Madeira T{w0['level']}",
+            )
 
-        # Hibernação: digita 3 (trace salva), inválido reverte, 0 desliga, 10 religa.
+        # Hibernação: digita 3 (trace salva), inválido reverte, 0 desliga,
+        # depois restaura o valor inicial da cópia.
         app.hibernate_minutes.set("3")
         _check(_cfg().get("gather_hibernate_minutes") == 3.0, "hibernação 3 min salva")
         app.hibernate_minutes.set("abc")
@@ -116,26 +154,45 @@ def _exercise() -> None:
         app.hibernate_minutes.set("0")
         _check(_cfg().get("gather_hibernate_minutes") == 0.0, "hibernação 0 (desligada) salva")
         _check("Desligado" in app.hibernate_hint.cget("text"), "dica mostra Desligado")
-        app.hibernate_minutes.set("10")
+        app.hibernate_minutes.set(initial_hib_text)
         app._on_hibernate_focus_out()
-        _check(_cfg().get("gather_hibernate_minutes") == 10.0, "hibernação 10 religada")
-        _check("Ligado" in app.hibernate_hint.cget("text"), "dica voltou para Ligado")
+        _check(
+            _cfg().get("gather_hibernate_minutes") == initial_hib,
+            f"hibernação {initial_hib_text} restaurada",
+        )
+        _check(
+            ("Ligado" if initial_hib > 0 else "Desligado")
+            in app.hibernate_hint.cget("text"),
+            "dica voltou ao estado inicial",
+        )
 
         # Desmarca tudo: status avisa e o worker não recebe fila ativa.
         for r in rows:
             r["enabled"].set(False)
         app._on_gather_queue_changed()
         _check("nenhum recurso marcado" in app.gather_status.cget("text"), "aviso sem recurso")
-        _check(all(not q["enabled"] for q in _char(_cfg())["gather_queues"]), "config sem fila ativa")
+        _check(all(not x["enabled"] for x in _char(_cfg())["gather_queues"]), "config sem fila ativa")
 
         # Volta ao estado original da cópia e testa refresh.
-        by_key["wood"]["enabled"].set(True)
-        by_key["food"]["enabled"].set(False)
+        for key, exp in initial.items():
+            by_key[key]["enabled"].set(bool(exp["enabled"]))
+            by_key[key]["level"].set(str(exp["level"]))
         app._on_gather_queue_changed()
         app._refresh_gather_panel()
-        _check(bool(by_key["wood"]["enabled"].get()), "refresh mantém Madeira")
-        _check(not bool(by_key["food"]["enabled"].get()), "refresh mantém Comida desmarcada")
-        _check(app.hibernate_minutes.get() == "10", "refresh mantém hibernação 10")
+        for key in ("food", "wood", "stone", "gold"):
+            exp = initial[key]
+            _check(
+                bool(by_key[key]["enabled"].get()) == bool(exp["enabled"]),
+                f"refresh mantém {key} marcado={exp['enabled']}",
+            )
+            _check(
+                by_key[key]["level"].get() == str(exp["level"]),
+                f"refresh mantém {key} nível={exp['level']}",
+            )
+        _check(
+            app.hibernate_minutes.get() == initial_hib_text,
+            f"refresh mantém hibernação {initial_hib_text}",
+        )
 
         # Troca de instância só para checar que o painel se atualiza.
         app._refresh_gather_panel()

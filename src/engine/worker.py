@@ -24,6 +24,7 @@ from src.vision.inventory import CRITICAL_TEMPLATES, template_status
 from src.tasks.switch_character import SwitchCharacterTask
 from src.vision.matcher import TemplateMatcher
 from src.vision.screen_state import is_black_frame
+from src.vision.screens import find_login_start
 
 LogFn = Callable[[str, str], None]
 
@@ -56,6 +57,7 @@ class InstanceWorker(threading.Thread):
         stop_event: threading.Event,
         log: LogFn,
         task_flags: dict[str, bool] | None = None,
+        exit_when_idle: bool = False,
     ) -> None:
         super().__init__(daemon=True)
         self.instance = instance
@@ -64,6 +66,10 @@ class InstanceWorker(threading.Thread):
         self.log_fn = log
         # Flags por instância (multi-instance). None = usa config["tasks"].
         self.task_flags = dict(task_flags) if task_flags is not None else None
+        # Modo sequencial (--once): encerra o worker quando a rodada terminar
+        # (IDLE ou coleta concluída/hibernação) para o orquestrador fechar o
+        # emulador e abrir a próxima instância.
+        self.exit_when_idle = bool(exit_when_idle)
         self.paused_captcha = False
         self.loops_on_character = 0
         self.idle_streak = 0
@@ -77,6 +83,8 @@ class InstanceWorker(threading.Thread):
         # Hibernação pós-coleta: instante (monotonic) em que o bot acorda.
         self._hibernate_until = 0.0
         self._hibernate_requested = False
+        # "gather" (coleta enviada) ou "active_gathers" (já havia coleta ativa)
+        self._hibernate_cause = "gather"
 
     def _task_cooldown(self, task_name: str) -> float:
         """Segundos de espera antes de repetir uma task cara (configurável)."""
@@ -122,7 +130,9 @@ class InstanceWorker(threading.Thread):
         self.log("Hibernação concluída — retomando a automação.")
         return False
 
-    def _start_hibernation(self, ctx: Any, minutes: float) -> str:
+    def _start_hibernation(
+        self, ctx: Any, minutes: float, *, cause: str = "gather"
+    ) -> str:
         """Coloca o worker em hibernação; retorna o horário previsto de retomada."""
         # Garante que a hibernação começa com a cidade na tela.
         try:
@@ -135,10 +145,16 @@ class InstanceWorker(threading.Thread):
         self.idle_streak = 0
         self._idle_announced = False
         resume = time.strftime("%H:%M", time.localtime(time.time() + minutes * 60.0))
-        self.log(
-            "Coleta finalizada — de volta à cidade. "
-            f"Hibernando por {minutes:g} min (retomo às {resume})."
-        )
+        if cause == "active_gathers":
+            self.log(
+                "Coleta em andamento — nada novo a enviar agora. "
+                f"Hibernando por {minutes:g} min (verifico de novo às {resume})."
+            )
+        else:
+            self.log(
+                "Coleta finalizada — de volta à cidade. "
+                f"Hibernando por {minutes:g} min (retomo às {resume})."
+            )
         return resume
 
     def log(self, message: str) -> None:
@@ -271,12 +287,20 @@ class InstanceWorker(threading.Thread):
                 cd = self._task_cooldown(task.name)
                 if cd > 0:
                     self._task_next_run[task.name] = time.monotonic() + cd
-                if task.name == "gather" and did and self._hibernate_minutes() > 0:
-                    # Coleta concluiu (marcha enviada; GatherTask já voltou à
-                    # cidade): sinaliza a hibernação e não roda outras tasks de
-                    # mapa neste ciclo.
-                    self._hibernate_requested = True
-                    break
+                if task.name == "gather" and self._hibernate_minutes() > 0:
+                    if did:
+                        # Coleta concluiu (marcha enviada; GatherTask já voltou
+                        # à cidade): sinaliza a hibernação e não roda outras
+                        # tasks de mapa neste ciclo.
+                        self._hibernate_cause = "gather"
+                        self._hibernate_requested = True
+                        break
+                    if getattr(task, "skipped_reason", None) == "active_gathers":
+                        # Já existe coleta em andamento: hiberna de novo e só
+                        # verifica depois (não reenvia as filas).
+                        self._hibernate_cause = "active_gathers"
+                        self._hibernate_requested = True
+                        break
                 if task.name == "captcha":
                     break
             except CaptchaError:
@@ -294,7 +318,7 @@ class InstanceWorker(threading.Thread):
         device = AdbDevice(
             adb_path_from_config(self.config),
             serial,
-            timeout=12,
+            timeout=20,
             input_backend=str(self.config.get("input_backend", "win32")),
             window_title=self.instance.display_name,
         )
@@ -406,7 +430,7 @@ class InstanceWorker(threading.Thread):
         works = []
         if (instance_cfg.get("building_points") or {}):
             works.append("prédios calibrados")
-        works.append("coleta por bolhas/cor")
+        works.append("coleta na cidade (ícones das bolhas embutidos)")
         works.append("upgrade por seta verde")
         works.append("ajuda por badge")
         works.append("zoom/cliques Win32")
@@ -421,6 +445,10 @@ class InstanceWorker(threading.Thread):
         self.log(f"Ativo: {character_summary(current)}")
 
         idle_after = max(1, int(self.config.get("idle_after_cycles", 2)))
+        if self.exit_when_idle:
+            # Rodada sequencial: exige 3 ciclos ociosos para encerrar. Dá mais
+            # uma chance quando um boot a frio causa timeout de ADB/tela.
+            idle_after = max(idle_after, 3)
         idle_sleep = float(self.config.get("idle_sleep_s", 45))
         loop_sleep = float(self.config.get("loop_sleep_s", 2.5))
 
@@ -458,7 +486,29 @@ class InstanceWorker(threading.Thread):
                 acted = False
                 city_acted = False
 
-                if ctx.is_loading_screen(screenshot):
+                # Tela de login: o OCR não lê "Toque para Iniciar" (texto
+                # estilizado sobre cenas animadas), então usamos template.
+                # Sem isso o worker rodava as tarefas no login e tocava no
+                # ícone de diagnóstico de rede (topo-direita), confundido com
+                # o widget de marchas.
+                login_pt = find_login_start(
+                    screenshot,
+                    game_language=str(self.config.get("game_language", "pt")),
+                )
+                if login_pt is not None:
+                    self.log(
+                        f"Tela de login — toquei em 'Toque para Iniciar' "
+                        f"({login_pt[0]},{login_pt[1]})."
+                    )
+                    try:
+                        device.tap(login_pt[0], login_pt[1])
+                    except Exception as exc:
+                        self.log(f"Falha ao tocar no login: {exc}")
+                    self.city_view_ready = False
+                    self.stop_event.wait(max(3.0, loop_sleep))
+                    continue
+
+                if ctx.is_loading_or_splash(screenshot):
                     self.log("Jogo carregando — aguardando entrar na cidade...")
                     self.city_view_ready = False
                     self.stop_event.wait(max(3.0, loop_sleep))
@@ -508,7 +558,32 @@ class InstanceWorker(threading.Thread):
                     self._hibernate_requested = False
                     minutes = self._hibernate_minutes()
                     if minutes > 0:
-                        self._start_hibernation(ctx, minutes)
+                        if self.exit_when_idle:
+                            # Modo sequencial: não dorme com o emulador aberto.
+                            # Garante a cidade (se possível) e encerra a rodada;
+                            # o orquestrador fecha a instância e faz a pausa.
+                            try:
+                                shot = ctx.shot(refresh=True)
+                                if not ctx.is_in_city(shot):
+                                    ctx.go_city()
+                            except Exception:
+                                pass
+                            cause = self._hibernate_cause
+                            self._hibernate_cause = "gather"
+                            extra = (
+                                " (coleta já em andamento)"
+                                if cause == "active_gathers"
+                                else ""
+                            )
+                            self.log(
+                                f"Rodada concluída{extra} — encerrando worker para "
+                                "fechar o emulador."
+                            )
+                            break
+                        self._start_hibernation(
+                            ctx, minutes, cause=self._hibernate_cause
+                        )
+                        self._hibernate_cause = "gather"
                         self.stop_event.wait(loop_sleep)
                         continue
 
@@ -522,6 +597,12 @@ class InstanceWorker(threading.Thread):
                     )
                 else:
                     self.idle_streak += 1
+                    if self.exit_when_idle and self.idle_streak >= idle_after:
+                        self.log(
+                            f"Tarefas concluídas em {character_summary(current)} — "
+                            "encerrando worker para fechar o emulador."
+                        )
+                        break
                     if self.idle_streak >= idle_after:
                         if not self._idle_announced:
                             self.log(

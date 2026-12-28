@@ -1,0 +1,69 @@
+ROK BOT v1.1 - GUIA RAPIDO
+==========================
+
+O que e
+-------
+Bot para Rise of Kingdoms no LDPlayer 9 (Windows). Automatiza treino de tropas,
+coleta no mapa (escolhendo recursos e com hibernacao configuravel), coleta das
+bolhas de recurso na cidade e limpeza de pop-ups. E um arquivo unico
+(RoKBot.exe): nao precisa de Python instalado.
+
+Requisitos
+----------
+- Windows 10/11 (64 bits)
+- LDPlayer 9 instalado em C:\LDPlayer\LDPlayer9
+- Instancia 1280x720 @ 240 dpi, com Rise of Kingdoms instalado (PT-BR)
+- Tesseract OCR 5.x instalado (recomendado: leitura de captcha e da lista de
+  marchas). Sem ele o bot funciona com templates, mas com menos precisao.
+
+Primeiros passos
+----------------
+1. Extraia TODO o zip numa pasta (ex.: C:\RoKBot) e abra RoKBot.exe.
+   O config.json, captures\ e logs\ sao criados ao lado do executavel.
+2. Siga o assistente: Instancias -> Jogo -> Bot (ou clique "Ir para o Bot").
+3. Em "Bot", escolha a FARM no menu do topo.
+4. Aba Treino: marque os 4 predios de treino e um lugar vazio da cidade.
+5. Aba Construcoes: marque a Prefeitura (e Academia/Hospital/Taverna se for usar).
+6. Aba Coletas: marque Comida/Madeira/Pedra/Ouro, o nivel de cada um e os
+   minutos de hibernacao (0 = sem pausa).
+7. Aba Central: marque os modulos desejados (o "Coleta cidade" ja vem ligado:
+   ele toca nas bolhas de comida/madeira/pedra/ouro da cidade) e clique
+   "Iniciar todas" (ou "So esta" para rodar apenas a farm selecionada).
+
+Como o bot trabalha com varias farms (modo sequencial)
+------------------------------------------------------
+Por padrao o bot processa UMA instancia por vez:
+1. abre o LDPlayer da primeira farm (se estiver fechado);
+2. abre o Rise of Kingdoms e, se aparecer "Toque para Iniciar", toca para entrar;
+3. roda uma rodada (pop-ups, treino, coleta...);
+4. FECHA o emulador daquela farm e passa para a proxima;
+5. quando termina todas, espera os minutos de hibernacao configurados e
+   recomeca a rodada.
+Isso reduz a carga no PC e a chance de conflitos. O botao "Parar" encerra o
+worker, fecha a instancia atual e para a sequencia. Para voltar ao modo paralelo
+(todas as instancias abertas ao mesmo tempo), use "sequential_instances": false
+no config.json (avancado).
+
+Comportamento da coleta
+-----------------------
+- Antes de coletar, o bot confere a lista "Tropas" do jogo. Se ainda houver
+  coleta em andamento, NAO reenvia filas repetidas: a rodada termina, o emulador
+  e fechado e a verificacao e refeita na rodada seguinte.
+- Quando as marchas retornam, ele envia as filas configuradas novamente.
+- Enquanto houver coleta ativa, o bot aguarda as marchas de coleta terminarem
+  antes de iniciar um novo lote de filas.
+- O tempo de espera entre rodadas e o campo "Hibernar por ___ minutos" na aba
+  Coletas (0 = sem pausa; padrao 10 min).
+
+Seguranca
+---------
+- O bot nao clica em "X" de paineis de evento/loja para evitar compras: usa o
+  botao Voltar do Android.
+- O botao "Parar" interrompe a automacao, fecha a instancia atual e para a
+  sequencia na hora.
+
+Dicas
+-----
+- Rode "Testar ADB" e "Diagnostico" na aba Configuracao se algo nao conectar.
+- Veja README.md para detalhes, solucao de problemas e como gerar o exe.
+- Licenca de uso: LICENSE.

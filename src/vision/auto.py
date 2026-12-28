@@ -88,22 +88,18 @@ def _filter_bubble_row(points: list[tuple[int, int]]) -> list[tuple[int, int]]:
 
 
 def find_resource_bubbles(shot: np.ndarray) -> list[AutoHit]:
-    h, w = shot.shape[:2]
-    y0, x0 = int(h * 0.30), int(w * 0.25)
-    y1, x1 = int(h * 0.68), int(w * 0.72)
-    region = shot[y0:y1, x0:x1]
-    if region.size == 0:
-        return []
-    r = region[:, :, 0].astype(np.int16)
-    g = region[:, :, 1].astype(np.int16)
-    b = region[:, :, 2].astype(np.int16)
-    yellow = (r > 205) & (g > 165) & (g < 235) & (b < 55) & (r > g + 10) & (g > b + 95)
-    white = (r > 220) & (g > 220) & (b > 210) & (np.abs(r - g) < 12) & (np.abs(g - b) < 18)
-    pts = _blobs(yellow, min_pixels=24, cell=28, limit=6, x0=x0, y0=y0)
-    if not pts:
-        pts = _blobs(white, min_pixels=30, cell=30, limit=6, x0=x0, y0=y0)
-    pts = _filter_bubble_row(pts)
-    return [AutoHit(ActionKind.COLLECT_BUBBLE.value, x, y, 0.9, "color") for x, y in pts]
+    """Bolhas de recurso da cidade (delega ao detector por ícone/template).
+
+    Antes era só cor amarela/branca numa ROI central: pegava setas verdes de
+    upgrade como "bolha" e perdia quase todas as bolhas reais. O detector novo
+    (``city_bubbles``) usa os ícones de milho/madeira/pedra/ouro com máscara.
+    """
+    from src.vision.city_bubbles import find_city_bubbles
+
+    return [
+        AutoHit(ActionKind.COLLECT_BUBBLE.value, b.x, b.y, 0.95, b.resource)
+        for b in find_city_bubbles(shot)
+    ]
 
 
 def find_upgrade_arrows(shot: np.ndarray) -> list[AutoHit]:

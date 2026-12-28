@@ -24,6 +24,7 @@ build/
 dist/
 dist_new/
 /RoKBot.exe
+release/
 *.spec.bak
 config.json.bak
 .acl-recovery/

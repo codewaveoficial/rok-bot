@@ -459,6 +459,114 @@ def enabled_gather_queues(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     return [q for q in queues if q.get("enabled")]
 
 
+# Widget de marchas no canto superior direito (1280x720):
+# - botão azul de expandir em ~(1176, 145), visível quando há alguma marcha;
+# - ao tocar, abre o painel "Tropas" com os status "Coleta mm:ss" /
+#   "A caminho de coletar mm:ss" de cada marcha de coleta.
+MARCH_QUEUE_TOGGLE_ROI = (0.88, 0.16, 0.97, 0.24)
+TROOPS_PANEL_HEADER_ROI = (0.13, 0.075, 0.87, 0.14)
+# Barras de progresso das marchas de coleta (status "Coleta mm:ss")
+TROOPS_PANEL_BARS_ROI = (0.38, 0.36, 0.72, 0.80)
+
+
+def find_march_queue_toggle(shot) -> tuple[int, int] | None:
+    """Centro do botão azul de expandir a lista de marchas (canto sup. direito).
+
+    Retorna None quando não há widget de marchas (nenhuma marcha ativa).
+
+    O filtro de forma é importante: medido em capturas reais 1280x720, o
+    widget é um quadrado azul compacto de ~27x28 px (área ~735, preenchimento
+    ~0,97) em torno de (1179,147). Já na tela de login o céu azul/ícone de
+    diagnóstico de rede formava um blob grande (115x57, área 3400-5500) ou uma
+    mancha de preenchimento ~0,5 no mesmo canto — e era confundido com o
+    widget, fazendo o bot tocar no lugar errado. Exigimos tamanho, forma e
+    posição compatíveis com o widget real.
+    """
+    import cv2
+    import numpy as np
+
+    h, w = shot.shape[:2]
+    rx0 = int(w * MARCH_QUEUE_TOGGLE_ROI[0])
+    ry0 = int(h * MARCH_QUEUE_TOGGLE_ROI[1])
+    rx1 = int(w * MARCH_QUEUE_TOGGLE_ROI[2])
+    ry1 = int(h * MARCH_QUEUE_TOGGLE_ROI[3])
+    region = shot[ry0:ry1, rx0:rx1]
+    if region.size == 0:
+        return None
+    r = region[:, :, 0].astype(np.int16)
+    g = region[:, :, 1].astype(np.int16)
+    b = region[:, :, 2].astype(np.int16)
+    mask = ((b > 150) & (b > r + 40) & (g > r + 10)).astype(np.uint8) * 255
+    n, _labels, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    best: tuple[int, int] | None = None
+    best_area = 0
+    near_x = w * 0.921
+    near_y = h * 0.204
+    for i in range(1, n):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        bw = int(stats[i, cv2.CC_STAT_WIDTH])
+        bh = int(stats[i, cv2.CC_STAT_HEIGHT])
+        if area < 300 or area > 1600 or area <= best_area:
+            continue
+        if not (18 <= bw <= 48 and 18 <= bh <= 48):
+            continue
+        if area / float(bw * bh) < 0.80:
+            continue
+        cx = float(cents[i, 0]) + rx0
+        cy = float(cents[i, 1]) + ry0
+        if ((cx - near_x) ** 2 + (cy - near_y) ** 2) ** 0.5 > 30.0:
+            continue
+        best_area = area
+        best = (int(cx), int(cy))
+    return best
+
+
+def troops_panel_open(shot) -> bool:
+    """True se o painel "Tropas" (lista de marchas) está aberto.
+
+    O painel tem um cabeçalho claro (pergaminho) no topo central; na cidade ou
+    no mapa normais essa faixa é escura/colorida. Medido ao vivo: painel
+    aberto → ~93% de pixels claros e brilho médio ~185; cidade → ~20% / ~155.
+    """
+    h, w = shot.shape[:2]
+    x0 = int(w * TROOPS_PANEL_HEADER_ROI[0])
+    y0 = int(h * TROOPS_PANEL_HEADER_ROI[1])
+    x1 = int(w * TROOPS_PANEL_HEADER_ROI[2])
+    y1 = int(h * TROOPS_PANEL_HEADER_ROI[3])
+    region = shot[y0:y1, x0:x1]
+    if region.size == 0:
+        return False
+    gray = region.mean(axis=2)
+    bright = float((gray > 160).mean())
+    return bright > 0.55 and float(gray.mean()) > 140
+
+
+def troops_panel_gather_bars(shot) -> int:
+    """Linhas com barra verde de progresso no painel "Tropas".
+
+    As barras de coleta têm verde forte e azul quase zero (RGB ~65,160,3), o
+    que as separa do gramado e dos ícones. Usado junto com o OCR: o OCR pode
+    embaralhar o texto "Coleta" de alguma linha, mas as barras continuam lá.
+    Retorna quantas linhas têm >=20 px dessa cor (0 = nenhuma barra visível).
+    """
+    import numpy as np
+
+    h, w = shot.shape[:2]
+    x0 = int(w * TROOPS_PANEL_BARS_ROI[0])
+    y0 = int(h * TROOPS_PANEL_BARS_ROI[1])
+    x1 = int(w * TROOPS_PANEL_BARS_ROI[2])
+    y1 = int(h * TROOPS_PANEL_BARS_ROI[3])
+    region = shot[y0:y1, x0:x1]
+    if region.size == 0:
+        return 0
+    r = region[:, :, 0].astype(np.int16)
+    g = region[:, :, 1].astype(np.int16)
+    b = region[:, :, 2].astype(np.int16)
+    mask = (g > 110) & (g > r + 30) & (b < 80)
+    rows = mask.sum(axis=1)
+    return int((rows >= 20).sum())
+
+
 def find_reunir_button(
     shot, node: tuple[int, int] | None = None
 ) -> tuple[int, int] | None:

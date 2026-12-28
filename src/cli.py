@@ -172,11 +172,14 @@ def cmd_run(config: dict, name: str, max_seconds: float) -> int:
     return 2
 
 
-def worker_command(instance_name: str, only: str | None = None) -> list[str]:
+def worker_command(
+    instance_name: str, only: str | None = None, once: bool = False
+) -> list[str]:
     """Comando para rodar UM worker de instância em processo separado.
 
     Processo por instância = isolamento total (OpenCV, OCR/tesseract, caches,
     GIL). Funciona tanto em modo código-fonte quanto no executável PyInstaller.
+    ``once=True`` (modo sequencial) encerra o worker quando a rodada termina.
     """
     if getattr(sys, "frozen", False):
         cmd = [sys.executable, "--serve", instance_name]
@@ -184,11 +187,19 @@ def worker_command(instance_name: str, only: str | None = None) -> list[str]:
         cmd = [sys.executable, str(ROOT / "main.py"), "--serve", instance_name]
     if only is not None:
         cmd += ["--only", only]
+    if once:
+        cmd += ["--once"]
     return cmd
 
 
-def cmd_serve(config: dict, name: str, only: str | None = None) -> int:
-    """Roda o worker de UMA instância neste processo (até ser encerrado)."""
+def cmd_serve(
+    config: dict, name: str, only: str | None = None, once: bool = False
+) -> int:
+    """Roda o worker de UMA instância neste processo (até ser encerrado).
+
+    Com ``once=True`` o worker sai ao terminar a rodada (IDLE ou coleta
+    concluída/hibernação) — usado pelo orquestrador sequencial.
+    """
     target = next(
         (i for i in _instances(config) if i.name == name or i.display_name == name), None
     )
@@ -224,7 +235,7 @@ def cmd_serve(config: dict, name: str, only: str | None = None) -> int:
     except Exception:
         pass
 
-    worker = InstanceWorker(target, config, stop, log)
+    worker = InstanceWorker(target, config, stop, log, exit_when_idle=once)
     worker.start()
     try:
         while worker.is_alive() and not stop.is_set():
@@ -236,8 +247,103 @@ def cmd_serve(config: dict, name: str, only: str | None = None) -> int:
     return 0
 
 
+def _run_all_sequential(config: dict, targets: list, max_seconds: float) -> int:
+    """Multi-instância sequencial: uma instância por vez (abre → roda → fecha)."""
+    from src.engine.sequential import run_sequential_rounds
+
+    stop = threading.Event()
+
+    def _request_stop(*_args) -> None:
+        stop.set()
+
+    try:
+        import signal
+
+        signal.signal(signal.SIGINT, _request_stop)
+        signal.signal(signal.SIGTERM, _request_stop)
+    except Exception:
+        pass
+
+    def log(inst: str, msg: str) -> None:
+        prefix = "[run-all]" if inst == "app" else f"[{inst}]"
+        _print(f"{prefix} {msg}")
+
+    def run_worker(inst, only, timeout_s: float) -> None:
+        cmd = worker_command(inst.name, only, once=True)
+        _print(f"[run-all] {inst.name}: rodando worker (uma rodada)...")
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUNBUFFERED"] = "1"
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(APP_ROOT),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                **hidden_kwargs(),
+            )
+        except Exception as exc:
+            _print(f"[run-all] falha ao iniciar worker de {inst.name}: {exc}")
+            return
+
+        def _pump() -> None:
+            try:
+                if proc.stdout is None:
+                    return
+                for line in proc.stdout:
+                    _print(line.rstrip("\r\n"))
+            except Exception:
+                pass
+
+        reader = threading.Thread(target=_pump, daemon=True)
+        reader.start()
+        limit = time.monotonic() + max(10.0, float(timeout_s))
+        while proc.poll() is None:
+            if stop.is_set():
+                break
+            if time.monotonic() > limit:
+                _print(
+                    f"[run-all] {inst.name}: tempo limite da visita atingido — "
+                    "encerrando worker."
+                )
+                break
+            time.sleep(0.4)
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=10)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        reader.join(timeout=2.0)
+
+    deadline = (
+        time.time() + float(max_seconds) if max_seconds and max_seconds > 0 else None
+    )
+    rounds = run_sequential_rounds(
+        [(inst, None) for inst in targets],
+        config,
+        log=log,
+        stop_event=stop,
+        run_worker=run_worker,
+        deadline=deadline,
+    )
+    _print(f"[run-all] fim. {rounds} rodada(s) iniciada(s).")
+    return 0
+
+
 def cmd_run_all(config: dict, max_seconds: float) -> int:
-    """Multi-instância com UM PROCESSO por instância habilitada.
+    """Multi-instância: uma instância por vez (padrão) ou em paralelo.
 
     Isolar cada instância em seu próprio interpretador evita o conflito de
     estado global (OpenCV, OCR/tesseract, caches, GIL) que acontecia com os
@@ -255,6 +361,11 @@ def cmd_run_all(config: dict, max_seconds: float) -> int:
         for inst in instances:
             _print(f"  {inst.name} ({inst.display_name})")
         return 1
+
+    if bool(config.get("sequential_instances", False)):
+        # Modo sequencial (padrão no config atual): abre, roda e fecha uma
+        # instância por vez; depois espera a hibernação e recomeça.
+        return _run_all_sequential(config, targets, max_seconds)
 
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
@@ -402,7 +513,8 @@ def main() -> int:
     parser.add_argument(
         "--run-all",
         action="store_true",
-        help="Rodar todas as instâncias habilitadas (um processo por instância)",
+        help="Rodar as instâncias habilitadas (modo sequencial por padrão: "
+        "abre, roda e fecha uma por vez; sequential_instances=false = paralelo)",
     )
     parser.add_argument(
         "--serve",
@@ -413,6 +525,11 @@ def main() -> int:
         "--only",
         default=None,
         help="Lista de tasks habilitadas para o --serve (separadas por vírgula)",
+    )
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="Com --serve: encerrar o worker quando a rodada terminar (modo sequencial)",
     )
     parser.add_argument(
         "--start",
@@ -448,7 +565,7 @@ def main() -> int:
 
     config = load_config()
     if args.serve:
-        return cmd_serve(config, args.serve, args.only)
+        return cmd_serve(config, args.serve, args.only, once=args.once)
     if args.doctor:
         return cmd_doctor(config, deep=not args.quick)
     if args.start:

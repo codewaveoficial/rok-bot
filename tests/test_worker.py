@@ -214,6 +214,48 @@ def test_start_hibernation_skips_go_city_when_already_there() -> None:
     assert worker._hibernate_remaining() <= 60
 
 
+def test_active_gathers_skip_requests_hibernation() -> None:
+    """Há coleta em andamento: hiberna de novo em vez de reenviar as filas."""
+    worker = _worker({"gather": True})
+    worker.config["gather_hibernate_minutes"] = 10
+
+    class _Skipped(_FakeTask):
+        skipped_reason = "active_gathers"
+
+        def run(self, shot, ctx) -> bool:
+            return False
+
+    acted, _ = worker._run_tasks([_Skipped("gather", "Coleta no mapa")], _FakeCtx())
+    assert acted is False
+    assert worker._hibernate_requested is True
+    assert worker._hibernate_cause == "active_gathers"
+
+
+def test_active_gathers_without_hibernate_polls_next_cycle() -> None:
+    worker = _worker({"gather": True})
+    worker.config["gather_hibernate_minutes"] = 0
+
+    class _Skipped(_FakeTask):
+        skipped_reason = "active_gathers"
+
+        def run(self, shot, ctx) -> bool:
+            return False
+
+    acted, _ = worker._run_tasks([_Skipped("gather", "Coleta no mapa")], _FakeCtx())
+    assert acted is False
+    assert worker._hibernate_requested is False
+
+
+def test_start_hibernation_active_cause_message() -> None:
+    worker = _worker()
+    logs: list[str] = []
+    worker.log = lambda msg: logs.append(msg)  # type: ignore[method-assign]
+    ctx = _FakeCtx(in_city=True)
+    worker._start_hibernation(ctx, 5, cause="active_gathers")
+    assert any("Coleta em andamento" in m and "Hibernando por 5 min" in m for m in logs)
+    assert worker._hibernate_remaining() > 4 * 60
+
+
 def test_hibernate_wait_step_keeps_sleeping_in_short_chunks() -> None:
     """Dorme em fatias de até 1s para o botão Parar surtir efeito na hora."""
     worker = _worker()

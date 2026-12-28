@@ -83,8 +83,10 @@ def module_requirements(
         return [
             Requirement(
                 OK,
-                "Visão de bolhas de recurso",
-                "Não precisa de template: detecta bolhas e ajuda de aliança por cor.",
+                "Visão das bolhas de recurso",
+                "Reconhece milho/madeira/pedra/ouro dentro do cartão da bolha "
+                "(cartão bege ou branco) e toca uma vez por tipo. Os ícones já "
+                "vêm embutidos — não precisa capturar template.",
             )
         ]
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from datetime import datetime
 from typing import Any
 
@@ -82,6 +83,9 @@ class BotApp(ctk.CTk):
         self.workers: list[InstanceWorker] = []
         self.worker_procs: list[tuple[str, Any]] = []
         self.stop_event = threading.Event()
+        # Modo sequencial (uma instância por vez): thread orquestradora na GUI.
+        self._seq_running = False
+        self._seq_thread: threading.Thread | None = None
         self.instance_enabled: dict[str, ctk.BooleanVar] = {}
         self.selected_name = ctk.StringVar(value="")
         self.wizard_step = 0  # 0 instancias, 1 jogo, 2 bot
@@ -861,6 +865,23 @@ class BotApp(ctk.CTk):
             badge_color=T.BLUE,
         )
 
+        # As bolhas da cidade são um módulo separado (Bot → Central → Módulos).
+        # Deixa a ponte no topo da aba Coletas para o usuário achar o controle.
+        note = ctk.CTkFrame(wrap, fg_color=T.SURFACE_2, corner_radius=12)
+        note.pack(fill="x", padx=6, pady=(0, 4))
+        ctk.CTkLabel(
+            note,
+            text=(
+                "Bolhas da cidade: o módulo “Coleta cidade” (Central → Módulos) "
+                "já vem ligado e toca uma vez por tipo — um toque coleta todas "
+                "as bolhas do mesmo recurso."
+            ),
+            text_color=T.MUTED,
+            justify="left",
+            anchor="w",
+            wraplength=545,
+        ).pack(anchor="w", padx=14, pady=8)
+
         self._gather_res_by_label = {GATHER_RESOURCE_LABELS[r]: r for r in GATHER_RESOURCES}
         self.gather_rows = []  # type: ignore[attr-defined]
         self._suppress_gather_persist = False
@@ -940,7 +961,7 @@ class BotApp(ctk.CTk):
             text="",
             text_color=T.DIM,
             anchor="w",
-            wraplength=540,
+            wraplength=465,
             justify="left",
         )
         self.gather_status.pack(anchor="w", padx=4, pady=(6, 2))
@@ -952,9 +973,11 @@ class BotApp(ctk.CTk):
         hib_inner.pack(fill="x", padx=14, pady=8)
         C.section_title(
             hib_inner,
-            "Hibernação após a coleta",
-            "Depois de coletar e voltar à cidade, o bot dorme estes minutos. "
-            "Use 0 para desligar.",
+            "Hibernação / pausa entre rodadas",
+            "No modo sequencial o emulador é fechado ao final de cada instância; "
+            "depois de todas, o bot espera estes minutos e recomeça. Use 0 para "
+            "desligar.",
+            wrap=460,
         ).pack(fill="x", anchor="w")
 
         hib_row = ctk.CTkFrame(hib_inner, fg_color="transparent")
@@ -985,7 +1008,7 @@ class BotApp(ctk.CTk):
             text_color=T.MUTED,
             anchor="w",
             justify="left",
-            wraplength=560,
+            wraplength=465,
         )
         self.hibernate_hint.pack(anchor="w", padx=4, pady=(6, 0))
 
@@ -1228,11 +1251,14 @@ class BotApp(ctk.CTk):
             )
             return
         minutes = self._hibernate_minutes_from_ui()
+        seq = bool(self.config_data.get("sequential_instances", True))
         if minutes <= 0:
             lbl.configure(
                 text=(
-                    "Desligado — após a coleta o bot volta à cidade e segue em "
-                    "ciclo contínuo."
+                    "Desligado — o bot repete as rodadas sem pausa entre elas."
+                    if seq
+                    else "Desligado — o bot verifica as coletas ativas a cada ciclo, "
+                    "sem pausa."
                 ),
                 text_color=T.MUTED,
             )
@@ -1240,13 +1266,19 @@ class BotApp(ctk.CTk):
         resume = _time.strftime(
             "%H:%M", _time.localtime(_time.time() + minutes * 60.0)
         )
-        lbl.configure(
-            text=(
-                "Ligado — após a coleta o bot volta à cidade e hiberna por "
-                f"{self._format_hibernate(minutes)} min (retomaria às {resume})."
-            ),
-            text_color=T.GREEN,
-        )
+        if seq:
+            text = (
+                f"Ligado — fecha os emuladores e espera "
+                f"{self._format_hibernate(minutes)} min entre rodadas."
+            )
+        else:
+            text = (
+                "Ligado — o bot hiberna por "
+                f"{self._format_hibernate(minutes)} min após coletar e, se a coleta "
+                "ainda estiver em andamento, espera e verifica de novo "
+                f"(retomaria às {resume})."
+            )
+        lbl.configure(text=text, text_color=T.GREEN)
 
     def _build_buildings_module(self, parent) -> None:
         """Aba Construções: marcação de prédios + status de pré-requisitos."""
@@ -1912,7 +1944,12 @@ class BotApp(ctk.CTk):
                     text = f"Quase pronto: {c.label} — {c.detail}"
                     color = T.MUTED
                 else:
-                    text = f"Tudo pronto em {inst.display_name} — clique em ▶▶ Iniciar todas."
+                    seq = bool(self.config_data.get("sequential_instances", True))
+                    mode = " (1 instância por vez)" if seq else ""
+                    text = (
+                        f"Tudo pronto em {inst.display_name} — clique em "
+                        f"▶▶ Iniciar todas{mode}."
+                    )
                     color = T.GREEN
         except Exception:
             text, color = "", T.MUTED
@@ -2618,6 +2655,28 @@ class BotApp(ctk.CTk):
         save_config(self.config_data)
 
         self.stop_event = threading.Event()
+        if bool(self.config_data.get("sequential_instances", True)):
+            if getattr(self, "_seq_running", False):
+                self.append_log("app", "O modo sequencial já está em execução.")
+                return
+            self._start_sequential_workers(plans)
+            self.start_btn.configure(state="disabled")
+            if hasattr(self, "start_all_btn"):
+                self.start_all_btn.configure(state="disabled")
+            self.stop_btn.configure(state="normal")
+            self._set_status_pill(True)
+            names = ", ".join(p[0].display_name for p in plans)
+            self.append_log(
+                "app",
+                f"Modo sequencial: {len(plans)} instância(s) ({names}) — uma por vez; "
+                "abre o LDPlayer, roda, fecha e passa para a próxima.",
+            )
+            self.append_log(
+                "app",
+                "Ao terminar todas, espera a hibernação configurada e recomeça a rodada.",
+            )
+            return
+
         use_processes = multi and len(plans) > 1
         if use_processes:
             # Um processo Python por instância: isolamento total (OpenCV, OCR/
@@ -2712,6 +2771,123 @@ class BotApp(ctk.CTk):
         except Exception:
             pass
 
+    # ------------------------------------------------------- modo sequencial
+    def _start_sequential_workers(self, plans) -> None:
+        """Inicia a orquestração sequencial (uma instância por vez)."""
+        targets = []
+        for inst, run_flags in plans:
+            only = ",".join(k for k, v in run_flags.items() if v)
+            targets.append((inst, only))
+        self._seq_running = True
+        self._seq_thread = threading.Thread(
+            target=self._sequential_loop, args=(targets,), daemon=True
+        )
+        self._seq_thread.start()
+
+    def _sequential_loop(self, targets) -> None:
+        from src.engine.sequential import run_sequential_rounds
+
+        try:
+            run_sequential_rounds(
+                targets,
+                self.config_data,
+                log=self.append_log,
+                stop_event=self.stop_event,
+                run_worker=self._run_worker_once,
+            )
+        except Exception as exc:
+            self.append_log("app", f"Erro no modo sequencial: {exc}")
+        finally:
+            self._seq_running = False
+            try:
+                self.after(0, self._on_sequential_finished)
+            except Exception:
+                pass
+
+    def _run_worker_once(self, inst, only, timeout_s: float) -> None:
+        """Roda o worker da instância em processo separado por UMA rodada."""
+        import os
+        import subprocess
+        import time as _time
+
+        from src.cli import worker_command
+        from src.paths import ROOT as APP_ROOT
+        from src.proc import hidden_kwargs
+
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUNBUFFERED"] = "1"
+        cmd = worker_command(inst.name, only, once=True)
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(APP_ROOT),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                **hidden_kwargs(),
+            )
+        except Exception as exc:
+            self.append_log(inst.name, f"Falha ao iniciar worker da rodada: {exc}")
+            return
+        self.worker_procs = [(inst.name, proc)]
+        pump = threading.Thread(
+            target=self._pump_process, args=(inst.name, proc), daemon=True
+        )
+        pump.start()
+        self.append_log(
+            inst.name, f"Worker da rodada iniciado (PID {proc.pid}, uma rodada)."
+        )
+        deadline = _time.monotonic() + max(10.0, float(timeout_s))
+        timed_out = False
+        while proc.poll() is None:
+            if self.stop_event.is_set():
+                break
+            if _time.monotonic() > deadline:
+                timed_out = True
+                self.append_log(
+                    inst.name,
+                    f"Tempo limite da visita ({timeout_s:.0f}s) — encerrando worker.",
+                )
+                break
+            _time.sleep(0.4)
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=10)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        pump.join(timeout=2.0)
+        self.worker_procs = []
+        if not self.stop_event.is_set() and not timed_out:
+            rc = proc.poll()
+            if rc not in (0, None):
+                self.append_log(inst.name, f"Worker terminou com código {rc}.")
+
+    def _on_sequential_finished(self) -> None:
+        if getattr(self, "_seq_running", False):
+            return
+        self._seq_thread = None
+        self.start_btn.configure(state="normal")
+        if hasattr(self, "start_all_btn"):
+            self.start_all_btn.configure(state="normal")
+        self.stop_btn.configure(state="disabled")
+        self._set_status_pill(False)
+        if self.stop_event.is_set():
+            self.append_log("app", "Bot parado.")
+        else:
+            self.append_log("app", "Modo sequencial encerrado.")
+
     def _terminate_process_workers(self) -> None:
         for _name, proc in list(getattr(self, "worker_procs", [])):
             try:
@@ -2724,6 +2900,12 @@ class BotApp(ctk.CTk):
     def stop_bot(self) -> None:
         self.stop_event.set()
         self._terminate_process_workers()
+        if getattr(self, "_seq_running", False):
+            # A thread sequencial encerra o worker, fecha a instância atual e
+            # reabilita os botões em _on_sequential_finished.
+            self.stop_btn.configure(state="disabled")
+            self.append_log("app", "Parando bot... fechando a instância atual.")
+            return
         self.start_btn.configure(state="normal")
         if hasattr(self, "start_all_btn"):
             self.start_all_btn.configure(state="normal")
@@ -2732,10 +2914,55 @@ class BotApp(ctk.CTk):
         self.append_log("app", "Parando bot...")
 
     def on_close(self) -> None:
+        """Fecha a janela sem travar o loop do Tk.
+
+        Se o modo sequencial estiver rodando, esconde a janela, pede parada e
+        espera (de forma assíncrona) a thread fechar a instância atual antes de
+        encerrar o processo. Bloquear o loop com join impediria os callbacks de
+        log do Tk e atrasaria o fechamento do emulador.
+        """
+        if getattr(self, "_closing", False):
+            return
+        self._closing = True
         self.stop_event.set()
         self._terminate_process_workers()
-        self._sync_config()
-        self.destroy()
+        thread = getattr(self, "_seq_thread", None)
+        if thread is not None and thread.is_alive():
+            try:
+                self.withdraw()
+            except Exception:
+                pass
+            self._close_deadline = time.monotonic() + 60.0
+            try:
+                self.after(300, self._finish_close_when_thread_ends)
+            except Exception:
+                self._finalize_close()
+            return
+        self._finalize_close()
+
+    def _finish_close_when_thread_ends(self) -> None:
+        thread = getattr(self, "_seq_thread", None)
+        if (
+            thread is not None
+            and thread.is_alive()
+            and time.monotonic() < getattr(self, "_close_deadline", 0.0)
+        ):
+            try:
+                self.after(400, self._finish_close_when_thread_ends)
+            except Exception:
+                pass
+            return
+        self._finalize_close()
+
+    def _finalize_close(self) -> None:
+        try:
+            self._sync_config()
+        except Exception:
+            pass
+        try:
+            self.destroy()
+        except Exception:
+            pass
 
 
 class MarkTrainTiersWindow(ctk.CTkToplevel):

@@ -30,10 +30,13 @@ from src.vision.gather_ui import (
     SEARCH_RESOURCE_TEMPLATES,
     enabled_gather_queues,
     find_march_button_color,
+    find_march_queue_toggle,
     find_novas_tropas_button,
     find_reunir_button_debug,
     find_search_buscar,
     find_search_level_controls,
+    troops_panel_gather_bars,
+    troops_panel_open,
     has_selectable_troops,
     troop_panel_visible,
     is_search_panel_really_open,
@@ -43,6 +46,12 @@ from src.vision.gather_ui import (
     looks_like_search_panel,
     march_button_is_ready,
 )
+
+# Centro da lupa no mapa em 1280x720 — fallback quando o template e a cor
+# falham logo depois de abrir o mapa. Medido ao vivo: (60, 541). O fallback
+# antigo (0.045, 0.72) = (57, 518) errava o botão por ~23 px e a 1ª fila
+# falhava ("painel de busca não abriu após 2 tentativas") na transição do mapa.
+LUPA_LAYOUT = (0.046875, 0.7514)
 
 
 class GatherTask(BaseTask):
@@ -64,6 +73,9 @@ class GatherTask(BaseTask):
 
     def run(self, screenshot: np.ndarray, ctx: TaskContext) -> bool:
         ctx.last_screenshot = screenshot
+        # Motivo de ter pulado o envio (o worker usa "active_gathers" para
+        # hibernar de novo e checar depois, em vez de reenviar as filas).
+        self.skipped_reason: str | None = None
         queues = enabled_gather_queues(ctx.instance_cfg)
         if not queues:
             queues = enabled_gather_queues(ctx.config)
@@ -71,8 +83,32 @@ class GatherTask(BaseTask):
             ctx.log("Coleta: nenhuma fila ativa na GUI.")
             return False
 
+        # PRIMEIRO garante o mapa (HUD real de lupa/castelo). O widget de
+        # marchas do topo-direita também aparece na cidade e em outras telas
+        # (no login, o céu azul/ícone de diagnóstico de rede era confundido
+        # com ele) — sem estar no mapa, tocar ali clicava no lugar errado.
         if not self._ensure_on_map(ctx):
             ctx.log("Coleta: não consegui abrir o mapa.")
+            return False
+
+        # Não reenvia filas de recursos que já estão sendo coletados (o jogo
+        # mantém a coleta ativa por muito tempo; após a hibernação o bot
+        # acordava e mandava as mesmas filas de novo). Enquanto houver
+        # qualquer coleta ativa, aguarda o retorno.
+        active = self._active_gathers(ctx)
+        if active is True:
+            self.skipped_reason = "active_gathers"
+            ctx.log(
+                "Coleta: já há coleta em andamento — aguardando o retorno antes "
+                "de enviar novas filas."
+            )
+            return False
+        if active is None:
+            self.skipped_reason = "uncertain"
+            ctx.log(
+                "Coleta: não confirmei se há coleta ativa — não envio novas filas "
+                "neste ciclo."
+            )
             return False
 
         sent = 0
@@ -148,6 +184,114 @@ class GatherTask(BaseTask):
         ctx.go_city()
         return True
 
+    # ------------------------------------------------- marchas já em coleta
+    def _active_gathers(self, ctx: TaskContext) -> bool | None:
+        """Checa se a conta já tem marcha(s) de coleta em andamento.
+
+        Abre a lista "Tropas" (botão azul do widget de marchas no canto
+        superior direito) e procura os status "Coleta" / "A caminho de coletar"
+        via OCR.
+
+        Retorna True (há coleta ativa → não enviar novas filas), False (nenhuma
+        coleta ativa / sem widget de marchas) ou None (há marchas mas não deu
+        para confirmar — por segurança também não envia).
+        """
+        try:
+            from src.vision.locator import Roi
+            from src.vision.ocr_buttons import ocr_available, read_text
+        except Exception:
+            return False
+        shot = ctx.shot(refresh=True)
+        map_hud = getattr(ctx, "_map_hud", None)
+        # Usa o sinal ESTRITO de HUD do mapa (não is_on_map, que também nega
+        # quando algum detector de overlay dá falso positivo no mapa).
+        if callable(map_hud) and not map_hud(shot):
+            # Defesa extra: nunca tocar no widget de marchas fora do mapa.
+            # Retorna None (incerto) para NÃO liberar o envio de filas.
+            ctx.log(
+                "Coleta: fora do mapa — não toco no widget de marchas "
+                "(não confirmei se há coleta ativa)."
+            )
+            return None
+        toggle = find_march_queue_toggle(shot)
+        if toggle is None:
+            return False
+        ctx.log(
+            f"Coleta: marchas ativas detectadas (widget em {toggle}) — "
+            "conferindo a lista."
+        )
+        # Botão detectado por cor numa ROI fixa (canto superior direito): é o
+        # expandir da lista de marchas, não os ícones de eventos/gemas. Sem
+        # ignore_hud_guard o tap era bloqueado pela guarda da área direita.
+        ctx.tap_xy(
+            toggle[0], toggle[1], "lista de marchas", ignore_hud_guard=True
+        )
+        ctx.wait(1.0)
+        panel = ctx.shot(refresh=True)
+        opened = troops_panel_open(panel)
+        if not opened:
+            ctx.wait(0.5)
+            panel = ctx.shot(refresh=True)
+            opened = troops_panel_open(panel)
+        if not opened:
+            # Às vezes o 1º toque não registra logo depois de abrir o mapa
+            # (emulador recém-aberto/lento): tenta o mesmo botão mais uma vez.
+            ctx.log("Coleta: painel de marchas não abriu — tocando de novo.")
+            ctx.tap_xy(
+                toggle[0], toggle[1], "lista de marchas (retry)", ignore_hud_guard=True
+            )
+            ctx.wait(1.0)
+            panel = ctx.shot(refresh=True)
+            opened = troops_panel_open(panel)
+        if not opened:
+            ctx.log("Coleta: painel de marchas não abriu — não confirmei a coleta ativa.")
+            return None
+        text = read_text(
+            panel, roi=Roi(0.10, 0.17, 0.92, 0.94), psm=6, max_width=1100
+        )
+        # O OCR pode embaralhar o "Coleta" de uma linha; as barras verdes de
+        # progresso das marchas de coleta continuam visíveis.
+        bars = troops_panel_gather_bars(panel)
+        # Fecha o painel com o back do Android (não clica na área de eventos).
+        try:
+            ctx.device.back()
+        except Exception:
+            pass
+        ctx.wait(0.6)
+        if troops_panel_open(ctx.shot(refresh=True)):
+            ctx.wait(0.5)
+            try:
+                ctx.device.back()
+            except Exception:
+                pass
+            ctx.wait(0.5)
+        if bars >= 6:
+            ctx.log(
+                "Coleta: lista de marchas mostra coleta em andamento "
+                f"(barras de progresso: {bars} linhas)."
+            )
+            return True
+        if not ocr_available():
+            ctx.log(
+                "Coleta: OCR indisponível — não consigo ler a lista de marchas; seguindo."
+            )
+            return False
+        recognized = any(
+            key in text for key in ("unidade", "tropa", "colet", "guia")
+        )
+        if not recognized:
+            ctx.log(
+                "Coleta: não reconheci o texto da lista de marchas — não envio "
+                "filas neste ciclo."
+            )
+            return None
+        active = "colet" in text
+        if active:
+            ctx.log("Coleta: lista de marchas mostra coleta em andamento.")
+        else:
+            ctx.log("Coleta: nenhuma coleta em andamento na lista de marchas.")
+        return active
+
     # ------------------------------------------------------------------ mapa
     def _ensure_on_map(self, ctx: TaskContext) -> bool:
         shot = ctx.shot(refresh=True)
@@ -170,8 +314,21 @@ class GatherTask(BaseTask):
 
         A detecção por cor de BUSCAR dá falso positivo no mapa — não usar para pular.
         """
-        for attempt in range(2):
-            shot = ctx.shot(refresh=True)
+        # 3 tentativas: em boot a frio o emulador pode ficar lentíssimo e
+        # engolir os primeiros toques; uma tentativa extra costuma salvar a fila.
+        first_shot = ctx.shot(refresh=True)
+        if self._buscar_template_hit(ctx, first_shot) is not None:
+            # Painel já aberto (pode cobrir a HUD do mapa) — nada a clicar.
+            ctx.log("Coleta: painel de busca já aberto (template BUSCAR).")
+            return True
+        map_hud = getattr(ctx, "_map_hud", None)
+        if callable(map_hud) and not map_hud(first_shot):
+            # Trava: o layout da lupa (60,541) na CIDADE cai sobre o botão do
+            # martelo e abre o menu Construir. Sem HUD real de mapa, não clica.
+            ctx.log("Coleta: mapa não confirmado — não clico na lupa.")
+            return False
+        for attempt in range(3):
+            shot = first_shot if attempt == 0 else ctx.shot(refresh=True)
 
             if self._buscar_template_hit(ctx, shot) is not None:
                 if attempt == 0:
@@ -179,6 +336,15 @@ class GatherTask(BaseTask):
                 return True
 
             lupa = self._find_lupa_point(ctx, shot)
+            if lupa is None:
+                # Mapa recém-aberto (ex.: boot a frio): a HUD/lupa pode demorar
+                # bastante. Espera antes de cair no layout.
+                for _ in range(12):
+                    ctx.wait(0.5)
+                    shot = ctx.shot(refresh=True)
+                    lupa = self._find_lupa_point(ctx, shot)
+                    if lupa is not None:
+                        break
             if lupa is not None:
                 if attempt == 0:
                     ctx.log(f"Coleta: clicando lupa em ({lupa[0]},{lupa[1]}).")
@@ -187,7 +353,7 @@ class GatherTask(BaseTask):
                 )
             else:
                 w, h = ctx.size(shot)
-                lx, ly = int(w * 0.045), int(h * 0.72)
+                lx, ly = int(w * LUPA_LAYOUT[0]), int(h * LUPA_LAYOUT[1])
                 if attempt == 0:
                     ctx.log(f"Coleta: lupa [layout] em ({lx},{ly}).")
                 ctx.tap_xy(
@@ -217,10 +383,11 @@ class GatherTask(BaseTask):
                     return True
                 ctx.wait(0.30)
 
-            if attempt == 0:
+            if attempt < 2:
                 ctx.log("Coleta: painel de busca não confirmou — tentando a lupa de novo.")
 
-        ctx.log("Coleta: painel de busca não abriu após 2 tentativas.")
+        ctx.log("Coleta: painel de busca não abriu após 3 tentativas.")
+        self._save_reunir_debug(ctx, None, note="search_nao_abriu")
         return False
 
     def _buscar_template_hit(
@@ -262,16 +429,11 @@ class GatherTask(BaseTask):
         match = ctx.find_ui(shot, ["search_lupa"], roi=Roi(0.0, 0.68, 0.22, 0.92))
         if match is not None and float(match.score) >= 0.68:
             return (int(match.center[0]), int(match.center[1]))
-        m2 = matcher.find(
-            shot,
-            "search_lupa",
-            threshold=0.68,
-            allow_small=True,
-            near=(int(shot.shape[1] * 0.045), int(shot.shape[0] * 0.72)),
-            search_radius=160,
-        )
-        if m2 is not None:
-            return m2.center
+        # NÃO usar match "near" com limiar folgado aqui: medido na cidade, o
+        # botão do martelo (mesmo formato redondo/azul) dá 0.71–0.76 para
+        # search_lupa e era confundido com a lupa, abrindo o menu Construir.
+        # Sem template confiável, fica o fallback de layout (60,541), que é o
+        # botão correto quando o mapa está aberto (confirmado por _map_hud).
         return None
 
     def _resource_bar_visible(self, ctx: TaskContext, shot: np.ndarray) -> bool:
@@ -596,26 +758,17 @@ class GatherTask(BaseTask):
             return "fail"
         buscar, bsrc = found_buscar
         ctx.log(f"Coleta: BUSCAR via {bsrc} em ({buscar[0]},{buscar[1]}).")
-        ctx.tap_xy(buscar[0], buscar[1], "BUSCAR")
-        ctx.wait(1.55)
-
-        # Só retry se o painel AINDA estiver realmente aberto (evita FP no mapa)
-        shot = ctx.shot(refresh=True)
         matcher = getattr(ctx, "matcher", None)
-        if is_search_panel_really_open(shot, matcher):
-            ctx.log("Coleta: painel de busca confirmado aberto — BUSCAR retry.")
-            again = self._find_buscar_button(ctx, shot)
-            if again is not None:
-                b2, s2 = again
-                if abs(b2[0] - buscar[0]) < 12 and abs(b2[1] - buscar[1]) < 12:
-                    forced = self._buscar_from_level_buttons(*ctx.size(shot))
-                    if forced is not None:
-                        b2, s2 = forced, "âncora−/+-forçada"
-                ctx.log(f"Coleta: BUSCAR retry via {s2} em ({b2[0]},{b2[1]}).")
-                ctx.tap_xy(b2[0], b2[1], "BUSCAR retry")
-                ctx.wait(1.55)
-        else:
-            ctx.log("Coleta: painel de busca fechou após BUSCAR — OK.")
+        closed = self._click_buscar_and_wait(ctx, buscar, matcher)
+        if not closed:
+            # Painel de busca continuou aberto depois do BUSCAR: normalmente o
+            # jogo não achou campo nesse nível. Não clica em nós às cegas —
+            # devolve "not_found" para o fluxo tentar o nível abaixo.
+            ctx.log(
+                f"Fila {queue_no}: painel de busca não fechou após BUSCAR — "
+                f"sem campo de {label} nv.{level}."
+            )
+            return "not_found"
 
         w, h = ctx.size(ctx.shot(refresh=True))
         # Após BUSCAR o card com REUNIR já costuma aparecer — tenta direto
@@ -686,6 +839,49 @@ class GatherTask(BaseTask):
             ctx, queue_no=queue_no, label=label, level=level, march_pt=march_pt
         )
 
+    def _wait_search_panel_closed(self, ctx: TaskContext, matcher, *, timeout_s: float) -> bool:
+        """True quando o painel de busca fechou (o BUSCAR abriu o nó).
+
+        Exige 2 frames seguidos fechados: um único frame com leitura falsa
+        negativa já fez o bot seguir enquanto o painel estava aberto (leidian1).
+        """
+        deadline = time.monotonic() + max(0.5, float(timeout_s))
+        closed_streak = 0
+        while time.monotonic() < deadline:
+            ctx.wait(0.35)
+            shot = ctx.shot(refresh=True)
+            if not is_search_panel_really_open(shot, matcher):
+                closed_streak += 1
+                if closed_streak >= 2:
+                    return True
+            else:
+                closed_streak = 0
+        return False
+
+    def _click_buscar_and_wait(
+        self, ctx: TaskContext, buscar: tuple[int, int], matcher
+    ) -> bool:
+        """Clica BUSCAR e espera o painel fechar; se não fechar, reclicla no
+        MESMO ponto validado.
+
+        Emulador lento (ou 2ª instância rodando junto) pode levar mais de 1,5 s
+        para fechar. O retry antigo re-detectava o botão por cor e clicava num
+        blob azul errado (ex.: 520,561), atrapalhando o REUNIR.
+        """
+        ctx.tap_xy(buscar[0], buscar[1], "BUSCAR")
+        closed = self._wait_search_panel_closed(ctx, matcher, timeout_s=4.0)
+        if closed:
+            ctx.log("Coleta: painel de busca fechou após BUSCAR — OK.")
+            return True
+        ctx.log("Coleta: painel de busca confirmado aberto — BUSCAR retry.")
+        ctx.tap_xy(buscar[0], buscar[1], "BUSCAR retry")
+        closed = self._wait_search_panel_closed(ctx, matcher, timeout_s=3.0)
+        if closed:
+            ctx.log("Coleta: painel de busca fechou após BUSCAR — OK.")
+        else:
+            ctx.log("Coleta: painel de busca continua aberto após BUSCAR.")
+        return closed
+
     def _await_march_sent(
         self,
         ctx: TaskContext,
@@ -694,8 +890,8 @@ class GatherTask(BaseTask):
         label: str,
         level: int,
         march_pt: tuple[int, int],
-        timeout_s: float = 4.0,
-        retry_after_s: float = 1.2,
+        timeout_s: float = 6.5,
+        retry_after_s: float = 1.6,
     ) -> str:
         """Confirma o envio pelo **fechamento do painel**, não por um frame só.
 
@@ -746,6 +942,7 @@ class GatherTask(BaseTask):
                 f"Fila {queue_no}: painel de marcha continua aberto — "
                 "não confirmei o envio (as demais seguem)."
             )
+            self._save_reunir_debug(ctx, march_pt, note="march_nao_confirmado")
             return "fail"
         # Botão cinza até o fim do timeout = jogo recusou (sem tropa ou sem
         # vaga de marcha). Não adianta repetir o fluxo nas filas seguintes.

@@ -328,6 +328,13 @@ def launch_instance(inst: EmulatorInstance, config: dict[str, Any] | None = None
     return _run_console(config, ["launch", "--index", str(inst.index)])
 
 
+def quit_instance(
+    inst: EmulatorInstance, config: dict[str, Any] | None = None
+) -> str:
+    """Fecha a instância no LDPlayer (usado pelo modo sequencial)."""
+    return _run_console(config, ["quit", "--index", str(inst.index)], timeout=30)
+
+
 def reboot_instance(inst: EmulatorInstance, config: dict[str, Any] | None = None) -> str:
     return _run_console(config, ["reboot", "--index", str(inst.index)], timeout=60)
 

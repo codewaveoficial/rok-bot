@@ -27,7 +27,7 @@ DEFAULTS: dict[str, Any] = {
     "recommended_dpi": 240,
     "tasks": {
         "popups": True,
-        "city_collect": False,
+        "city_collect": True,
         "quests": False,
         "vip_tavern": False,
         "alliance": False,
@@ -54,7 +54,13 @@ DEFAULTS: dict[str, Any] = {
     "idle_sleep_s": 45,
     # Hibernação após a coleta: depois de enviar as marchas e voltar para a
     # cidade, o bot dorme N minutos antes de rodar de novo. 0 = desligado.
+    # No modo sequencial é também a pausa entre rodadas (emuladores fechados).
     "gather_hibernate_minutes": 10.0,
+    # Modo sequencial: processa UMA instância por vez (abre o LDPlayer, roda uma
+    # rodada, fecha e passa para a próxima). False = modo paralelo antigo.
+    "sequential_instances": True,
+    # Tempo máximo de uma visita (rodada de uma instância) no modo sequencial.
+    "sequential_visit_timeout_s": 600.0,
     "aggressive_close": True,
     "input_backend": "win32",
     "city_zoom_out": True,
@@ -153,6 +159,12 @@ def migrate_config(config: dict[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError):
         hib = 10.0
     config["gather_hibernate_minutes"] = max(0.0, min(720.0, hib))
+    try:
+        visit = float(config.get("sequential_visit_timeout_s", 600.0) or 600)
+    except (TypeError, ValueError):
+        visit = 600.0
+    config["sequential_visit_timeout_s"] = max(30.0, min(3600.0, visit))
+    config["sequential_instances"] = bool(config.get("sequential_instances", True))
     return config
 
 

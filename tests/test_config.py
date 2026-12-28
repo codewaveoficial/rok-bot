@@ -41,6 +41,17 @@ def test_migrate_clamps_threshold_and_sets_version() -> None:
     assert out["min_delay_ms"] >= 0
 
 
+def test_sequential_defaults_and_visit_timeout_clamp() -> None:
+    assert DEFAULTS["sequential_instances"] is True
+    assert DEFAULTS["sequential_visit_timeout_s"] == 600.0
+    out = migrate_config({"config_version": 2, "sequential_visit_timeout_s": 99999})
+    assert out["sequential_visit_timeout_s"] == 3600.0
+    out = migrate_config({"config_version": 2, "sequential_visit_timeout_s": 1})
+    assert out["sequential_visit_timeout_s"] == 30.0
+    out = migrate_config({"config_version": 2, "sequential_instances": False})
+    assert out["sequential_instances"] is False
+
+
 def test_hibernate_minutes_default_and_clamp() -> None:
     assert DEFAULTS["gather_hibernate_minutes"] == 10.0
     cfg = {"config_version": 2, "gather_hibernate_minutes": 9999}

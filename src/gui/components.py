@@ -55,7 +55,12 @@ def icon_tile(
 
 
 def section_title(
-    parent, text: str, subtitle: str | None = None, *, color: str = T.TEXT
+    parent,
+    text: str,
+    subtitle: str | None = None,
+    *,
+    color: str = T.TEXT,
+    wrap: int = 620,
 ) -> ctk.CTkFrame:
     """Título de seção com barrinha de acento e descrição opcional."""
     head = ctk.CTkFrame(parent, fg_color="transparent")
@@ -79,7 +84,7 @@ def section_title(
             text_color=T.MUTED,
             anchor="w",
             justify="left",
-            wraplength=620,
+            wraplength=wrap,
         ).pack(anchor="w", pady=(3, 0))
     return head
 

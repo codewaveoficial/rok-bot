@@ -15,6 +15,8 @@
   "idle_sleep_s": 45,
   "task_cooldowns_s": { "train": 180 },
   "gather_hibernate_minutes": 10,
+  "sequential_instances": true,
+  "sequential_visit_timeout_s": 600,
   "recommended_width": 1280,
   "recommended_height": 720,
   "recommended_dpi": 240,
@@ -26,7 +28,7 @@
   "auto_locate_buildings": false,
   "tasks": {
     "popups": true,
-    "city_collect": false,
+    "city_collect": true,
     "quests": false,
     "vip_tavern": false,
     "alliance": false,

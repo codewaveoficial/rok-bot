@@ -118,6 +118,41 @@ def test_worker_command_includes_serve_and_instance() -> None:
     assert cmd[cmd.index("--only") + 1] == "gather,popups"
 
 
+def test_worker_command_once_flag() -> None:
+    from src.cli import worker_command
+
+    cmd = worker_command("leidian0", "popups,gather", once=True)
+    assert "--once" in cmd
+    assert cmd[cmd.index("--only") + 1] == "popups,gather"
+    # sem once o comando antigo continua igual
+    assert "--once" not in worker_command("leidian0", "popups")
+
+
+def test_run_all_sequential_uses_orchestrator_with_enabled_instances(monkeypatch) -> None:
+    """Com sequential_instances=True, --run-all delega ao orquestrador sequencial."""
+    import src.cli as cli
+    import src.engine.sequential as seq
+
+    instances = [_inst("leidian0", 0), _inst("leidian1", 1)]
+    monkeypatch.setattr(cli, "_instances", lambda _config: instances)
+    seen: dict = {}
+
+    def fake_rounds(targets, config, **kwargs):
+        seen["targets"] = [t[0].name for t in targets]
+        seen["only"] = [t[1] for t in targets]
+        seen["config"] = config
+        return 1
+
+    monkeypatch.setattr(seq, "run_sequential_rounds", fake_rounds)
+    cfg = {
+        "sequential_instances": True,
+        "instances": {"leidian0": {"enabled": True}, "leidian1": {"enabled": False}},
+    }
+    assert cli.cmd_run_all(cfg, 1) == 0
+    assert seen["targets"] == ["leidian0"]
+    assert seen["only"] == [None]
+
+
 def test_run_all_spawns_one_process_per_enabled_instance(monkeypatch) -> None:
     """Multi-instância em processos: um Popen por instância habilitada."""
     import src.cli as cli
