@@ -944,7 +944,11 @@ class TaskContext:
         if not self.matcher.has_template("city_button"):
             return False
         hit = self.find_ui(shot, ["city_button"], roi=Roi(0.0, 0.85, 0.18, 1.0))
-        return hit is not None and float(hit.score) >= 0.80
+        # 0.90: o botão de MAPA da cidade (círculo azul com globo) casava com
+        # este template a 0.825 na conta rksA001 (leidian0), fazendo a cidade
+        # inteira ser lida como mapa (Coleta cidade/go_city falhavam). No mapa
+        # real o mesmo template dá ~0.997; a margem separa os dois.
+        return hit is not None and float(hit.score) >= 0.90
 
     def _map_hud(self, shot: np.ndarray) -> bool:
         """Sinal visual FORTE de que o mapa está aberto.

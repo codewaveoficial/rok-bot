@@ -63,6 +63,9 @@ DEFAULTS: dict[str, Any] = {
     "sequential_instances": True,
     # Tempo máximo de uma visita (rodada de uma instância) no modo sequencial.
     "sequential_visit_timeout_s": 600.0,
+    # Com troca automática de personagens ESTRELA, a visita percorre todos e
+    # volta ao primeiro; o timeout efetivo é o maior entre o acima e este.
+    "sequential_visit_timeout_switch_s": 1800.0,
     "aggressive_close": True,
     "input_backend": "win32",
     "city_zoom_out": True,
@@ -185,6 +188,13 @@ def migrate_config(config: dict[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError):
         visit = 600.0
     config["sequential_visit_timeout_s"] = max(30.0, min(3600.0, visit))
+    try:
+        visit_switch = float(
+            config.get("sequential_visit_timeout_switch_s", 1800.0) or 1800
+        )
+    except (TypeError, ValueError):
+        visit_switch = 1800.0
+    config["sequential_visit_timeout_switch_s"] = max(60.0, min(7200.0, visit_switch))
     config["sequential_instances"] = bool(config.get("sequential_instances", True))
     return config
 

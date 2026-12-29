@@ -13,7 +13,7 @@ from src.engine.characters import (
     character_summary,
     enabled_characters,
     ensure_characters,
-    next_character,
+    sync_star_characters,
 )
 from src.engine.hibernation import (
     hibernate_enabled,
@@ -33,7 +33,7 @@ from src.tasks.base import TaskContext
 from src.tasks.popups import CaptchaError
 from src.vision.captcha import VerificationDetector
 from src.vision.inventory import CRITICAL_TEMPLATES, template_status
-from src.tasks.switch_character import SwitchCharacterTask
+from src.tasks.switch_character import StarDiscovery, SwitchCharacterTask
 from src.vision.matcher import TemplateMatcher
 from src.vision.screen_state import is_black_frame
 from src.vision.screens import find_login_start
@@ -91,6 +91,14 @@ class InstanceWorker(threading.Thread):
         self._hibernate_requested = False
         # "gather" (coleta enviada) ou "active_gathers" (já havia coleta ativa)
         self._hibernate_cause = "gather"
+        # Rotação automática pelos personagens ESTRELA (switch_characters).
+        self._auto_characters = False
+        self._rotation_ready = False
+        self._rotation_targets: list[tuple[Any, dict[str, Any]]] = []
+        self._rotation_index = 0
+        self._rotation_abort = False
+        self._rotation_fallback = False
+        self._rotation_discovery: StarDiscovery | None = None
 
     def _task_cooldown(self, task_name: str) -> float:
         """Segundos de espera antes de repetir uma task cara (configurável)."""
@@ -385,6 +393,186 @@ class InstanceWorker(threading.Thread):
             pass
         self.log("Vista da cidade recentralizada — zoom será reaplicado se preciso.")
 
+    # ------------------------------------------------- rotação de personagens
+    def _reset_after_switch(self) -> None:
+        """Zera caches por personagem após uma troca confirmada."""
+        # Cooldowns são por personagem: o 2º personagem também deve tentar
+        # Treino/Construções no mesmo ciclo, não herdar o cooldown do 1º.
+        self._task_next_run.clear()
+        self._blocked_logged.clear()
+        self.loops_on_character = 0
+        self.idle_streak = 0
+        self._idle_announced = False
+        self.city_view_ready = False
+        self.city_zoom_on = None
+
+    def _init_character_rotation(
+        self, ctx: TaskContext, instance_cfg: dict[str, Any]
+    ) -> None:
+        """Lê as estrelas do jogo e garante o primeiro personagem ativo.
+
+        Sem estrelas/lista ilegível: cai para o personagem atual (uma rodada),
+        sem trocar. Falha ao confirmar uma troca: aborta a rodada (fail-closed)
+        para não rodar tarefas com config do personagem errado.
+        """
+        old_active_id = instance_cfg.get("active_character_id")
+        self._rotation_ready = True
+        try:
+            disc = self.switch_task.discover_stars(ctx)
+            if disc is None:
+                self._rotation_fallback = True
+                self.log(
+                    "Personagens: não consegui ler a lista — sigo só com o "
+                    "personagem atual nesta rodada (sem trocar)."
+                )
+                try:
+                    self.switch_task._close_to_city(ctx)
+                except Exception:
+                    pass
+                return
+            self._rotation_discovery = disc
+            if not disc.complete or not disc.stars:
+                self._rotation_fallback = True
+                if not disc.complete:
+                    self.log(
+                        "Personagens: a lista de estrelas não fechou com a "
+                        "contagem exibida — não vou trocar; sigo só com o "
+                        "personagem atual nesta rodada."
+                    )
+                else:
+                    self.log(
+                        "Personagens: nenhum personagem ESTRELA marcado — sigo "
+                        "só com o personagem atual nesta rodada (sem trocar)."
+                    )
+                return
+
+            active_star = (
+                disc.active
+                if disc.active is not None and disc.active.is_star
+                else None
+            )
+            names = [
+                card.name or f"Estrela {idx + 1}"
+                for idx, card in enumerate(disc.stars)
+            ]
+            entries = sync_star_characters(
+                instance_cfg,
+                names,
+                active_name=active_star.name if active_star is not None else None,
+            )
+            targets = list(zip(disc.stars, entries))
+            self._rotation_targets = targets
+            self._rotation_index = 0
+            order = " → ".join(
+                str(entry.get("label") or entry.get("id")) for entry in entries
+            )
+            self.log(
+                f"Personagens: rotação ESTRELA ({len(entries)}): {order} "
+                f"→ volta a {entries[0].get('label')}."
+            )
+
+            first_card, first_entry = targets[0]
+            if active_star is not None and active_star.same_as(first_card):
+                instance_cfg["active_character_id"] = first_entry.get("id")
+                self._reset_after_switch()
+                self.log(
+                    f"Personagens: {first_entry.get('label')} já está ativo "
+                    "(✓ verde) e é o primeiro da ordem — começo por ele."
+                )
+                return
+
+            who = active_star.name if active_star is not None else "desconhecido/não-estrela"
+            self.log(
+                f"Personagens: ativo atual = {who}; trocando para o primeiro "
+                f"ESTRELA ({first_card.name or first_entry.get('label')})..."
+            )
+            if self.switch_task.switch_to(ctx, first_card, verify=True):
+                instance_cfg["active_character_id"] = first_entry.get("id")
+                self._reset_after_switch()
+                self.log(
+                    f"Personagens: primeiro ESTRELA ativo: {first_entry.get('label')}. "
+                    "Iniciando o ciclo."
+                )
+                return
+
+            self._rotation_targets = []
+            self._rotation_abort = True
+            if active_star is None and old_active_id:
+                instance_cfg["active_character_id"] = old_active_id
+            self.log(
+                "Personagens: não confirmei a troca para o primeiro ESTRELA — "
+                "encerro a rodada sem rodar tarefas no personagem incerto."
+            )
+        except CaptchaError:
+            instance_cfg["active_character_id"] = old_active_id
+            self._rotation_targets = []
+            self._rotation_ready = False
+            raise
+        except Exception:
+            instance_cfg["active_character_id"] = old_active_id
+            self._rotation_targets = []
+            self._rotation_ready = False
+            raise
+
+    def _advance_character_rotation(
+        self,
+        ctx: TaskContext,
+        instance_cfg: dict[str, Any],
+        current_label: str,
+    ) -> str:
+        """Depois de um ciclo: troca para a próxima estrela ou volta à primeira.
+
+        Retorna ``"switched"`` (próximo ativo), ``"finished"`` (primeiro
+        reativado; todos passaram) ou ``"abort"`` (troca não confirmada).
+        """
+        targets = self._rotation_targets
+        if not targets:
+            return "finished"
+        total = len(targets)
+        if self._rotation_index + 1 < total:
+            next_index = self._rotation_index + 1
+            card, entry = targets[next_index]
+            self.log(
+                f"Personagens: ciclo de {current_label} concluído. Próximo "
+                f"ESTRELA: {entry.get('label')} ({next_index + 1}/{total})."
+            )
+            if not self.switch_task.switch_to(ctx, card, verify=True):
+                self._rotation_abort = True
+                self.log(
+                    f"Personagens: falha ao trocar para {entry.get('label')} — "
+                    "encerro a rodada sem rodar tarefas no personagem incerto."
+                )
+                return "abort"
+            self._rotation_index = next_index
+            instance_cfg["active_character_id"] = entry.get("id")
+            self._reset_after_switch()
+            self.log(
+                f"Personagens: ativo agora {entry.get('label')} "
+                f"({next_index + 1}/{total}) — troca confirmada pelo ✓ verde."
+            )
+            return "switched"
+
+        first_card, first_entry = targets[0]
+        self.log(
+            f"Personagens: ciclo de {current_label} concluído. Voltando ao "
+            f"primeiro ESTRELA ({first_entry.get('label')})..."
+        )
+        if not self.switch_task.switch_to(ctx, first_card, verify=True):
+            self._rotation_abort = True
+            self.log(
+                "Personagens: não confirmei a volta ao primeiro ESTRELA — "
+                "encerro a rodada sem seguir no personagem incerto."
+            )
+            return "abort"
+        self._rotation_index = 0
+        instance_cfg["active_character_id"] = first_entry.get("id")
+        self._reset_after_switch()
+        self.log(
+            f"Personagens: todos os {total} personagem(ns) ESTRELA passaram; "
+            f"primeiro reativado: {first_entry.get('label')}."
+        )
+        return "finished"
+
     def run(self) -> None:
         from src.adb.ldplayer import adb_path_from_config
 
@@ -512,10 +700,16 @@ class InstanceWorker(threading.Thread):
         works.append("zoom/cliques Win32")
         self.log("Sem templates ainda funciona: " + ", ".join(works))
 
+        self._auto_characters = bool(instance_cfg.get("switch_characters"))
         chars = enabled_characters(instance_cfg)
         self.log(
-            f"{len(chars)} personagem(ns). "
-            f"Troca automática: {'ON' if instance_cfg.get('switch_characters') else 'OFF'}"
+            f"{len(chars)} personagem(ns) na config. Troca automática: "
+            + (
+                "ON — só personagens ESTRELA (Perfil → Configurações → "
+                "Personagens); volta ao primeiro ao final da rodada."
+                if self._auto_characters
+                else "OFF — processa apenas o personagem ativo."
+            )
         )
         current = active_character(instance_cfg)
         self.log(f"Ativo: {character_summary(current)}")
@@ -549,9 +743,7 @@ class InstanceWorker(threading.Thread):
 
                 current = active_character(instance_cfg)
                 effective = apply_character(instance_cfg, current)
-                effective["_request_switch"] = bool(instance_cfg.get("_request_switch"))
-                effective["_switch_target"] = instance_cfg.get("_switch_target")
-                effective["switch_wait_s"] = instance_cfg.get("switch_wait_s", 25)
+                effective["switch_wait_s"] = instance_cfg.get("switch_wait_s", 120)
 
                 ctx = TaskContext(
                     device=device,
@@ -596,23 +788,13 @@ class InstanceWorker(threading.Thread):
                     self.stop_event.wait(max(3.0, loop_sleep))
                     continue
 
-                if effective.get("_request_switch"):
-                    try:
-                        acted = self.switch_task.run(screenshot, ctx) or acted
-                        if ctx.instance_cfg.get("_switch_done"):
-                            target = instance_cfg.get("_switch_target") or {}
-                            instance_cfg["active_character_id"] = target.get("id")
-                            instance_cfg["_request_switch"] = False
-                            instance_cfg["_switch_target"] = None
-                            instance_cfg["_switch_done"] = False
-                            self.loops_on_character = 0
-                            self.idle_streak = 0
-                            self._idle_announced = False
-                            self.city_view_ready = False
-                            self.city_zoom_on = None
-                            self.log(f"Personagem ativo agora: {character_summary(target)}")
-                    except CaptchaError:
-                        self._wait_captcha(device, matcher)
+                # Troca automática: descobre as ESTRELAS uma vez por visita e
+                # garante o primeiro personagem ativo antes de rodar o ciclo.
+                # O `continue` reconstrói `ctx` com a config do personagem certo.
+                if self._auto_characters and not self._rotation_ready:
+                    self._init_character_rotation(ctx, instance_cfg)
+                    if self._rotation_abort:
+                        break
                     self.stop_event.wait(loop_sleep)
                     continue
 
@@ -642,6 +824,27 @@ class InstanceWorker(threading.Thread):
 
                 if getattr(ctx, "city_view_ready", False):
                     self.city_view_ready = True
+
+                # ---- rotação automática pelos personagens ESTRELA ----
+                # Só avança depois de um ciclo completo. `switched` continua no
+                # próximo personagem; `finished` reativou o primeiro e segue
+                # para o encerramento normal da rodada.
+                rotation_result = ""
+                if (
+                    self._auto_characters
+                    and self._rotation_targets
+                    and cycle_complete
+                ):
+                    rotation_result = self._advance_character_rotation(
+                        ctx,
+                        instance_cfg,
+                        str(current.get("label") or current.get("id") or "personagem"),
+                    )
+                    if rotation_result == "switched":
+                        self.stop_event.wait(loop_sleep)
+                        continue
+                    if rotation_result == "abort":
+                        break
 
                 if self._hibernate_requested:
                     self._hibernate_requested = False
@@ -680,18 +883,27 @@ class InstanceWorker(threading.Thread):
                 # último módulo) terminou. Finaliza a instância para o
                 # orquestrador fechar o emulador e ir para a próxima — mesmo
                 # quando a coleta não agiu (sem filas, incerta ou falhou).
-                # Com troca de personagens ligada, mantém o comportamento antigo
-                # (pode rodar mais de um ciclo antes de sair).
-                if (
-                    self.exit_when_idle
-                    and cycle_complete
-                    and not bool(instance_cfg.get("switch_characters"))
-                ):
-                    self.log(
-                        "Ciclo completo — encerrando worker para fechar o "
-                        "emulador."
-                    )
-                    break
+                # Com personagens ESTRELA, isso só acontece depois de todos
+                # passarem e o primeiro estar reativado e confirmado.
+                if self.exit_when_idle and cycle_complete:
+                    if not self._auto_characters:
+                        self.log(
+                            "Ciclo completo — encerrando worker para fechar o "
+                            "emulador."
+                        )
+                        break
+                    if not self._rotation_targets:
+                        self.log(
+                            "Personagem atual concluído (sem rotação ESTRELA) — "
+                            "encerrando worker para fechar o emulador."
+                        )
+                        break
+                    if rotation_result == "finished":
+                        self.log(
+                            "Roleta ESTRELA completa: todos passaram, primeiro "
+                            "reativado — encerrando worker para fechar o emulador."
+                        )
+                        break
 
                 if acted:
                     self.idle_streak = 0
@@ -729,20 +941,21 @@ class InstanceWorker(threading.Thread):
                             f"idle {self.idle_streak}/{idle_after})"
                         )
 
-                if self._should_switch(instance_cfg):
-                    nxt = next_character(instance_cfg)
-                    if nxt is not None:
-                        self.log(
-                            f"Ciclo completo em {character_summary(current)}. "
-                            f"Próximo: {character_summary(nxt)}"
-                        )
-                        instance_cfg["_request_switch"] = True
-                        instance_cfg["_switch_target"] = nxt
-                        instance_cfg["_switch_done"] = False
-                        self._idle_announced = False
-
             except AdbError as exc:
                 self.log(f"Erro ADB: {exc}")
+            except CaptchaError:
+                if self._auto_characters:
+                    # Captcha no meio de uma troca: esquece a rotação e, ao
+                    # retomar, relê o personagem realmente ativo antes de
+                    # qualquer tarefa.
+                    self._rotation_ready = False
+                    self._rotation_targets = []
+                    self.log(
+                        "Verificação detectada durante a troca de personagens — "
+                        "rotação será relida após a pausa."
+                    )
+                self._wait_captcha(device, matcher)
+                self.stop_event.wait(loop_sleep)
             except Exception as exc:
                 self.log(f"Erro: {exc}")
             self.stop_event.wait(sleep_s)
@@ -771,17 +984,6 @@ class InstanceWorker(threading.Thread):
             self.log("Pontos de predios auto-scan salvos no config.")
         except Exception as exc:
             self.log(f"Falha ao salvar building_points: {exc}")
-
-    def _should_switch(self, instance_cfg: dict[str, Any]) -> bool:
-        if not instance_cfg.get("switch_characters"):
-            return False
-        if len(enabled_characters(instance_cfg)) < 2:
-            return False
-        limit = max(1, int(instance_cfg.get("loops_per_character", 8)))
-        if self.loops_on_character >= limit:
-            return True
-        idle_limit = max(2, int(self.config.get("idle_after_cycles", 2)))
-        return self.idle_streak >= idle_limit
 
     def _wait_captcha(self, device: AdbDevice, matcher: TemplateMatcher) -> None:
         self.paused_captcha = True

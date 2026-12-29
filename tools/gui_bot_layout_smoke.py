@@ -191,6 +191,28 @@ def _exercise() -> None:
         app.hibernate_minutes.set("10")
         app.hibernate_max_minutes.set("10")
         app._on_hibernate_focus_out()
+
+        # Personagens ESTRELA: checkbox por farm salva switch_characters.
+        app._show_wizard_step(2)
+        app.update_idletasks()
+        app.char_switch_var.set(True)
+        app._on_character_switch_changed()
+        app.update_idletasks()
+        cfg = json.loads(_TMP_CFG.read_text(encoding="utf-8"))
+        _check(
+            bool(cfg["instances"]["leidian0"].get("switch_characters")) is True,
+            "personagens: ligar salva switch_characters=true na cópia",
+        )
+        _check("LIGADO" in app.char_switch_help.cget("text"), "personagens: texto mostra LIGADO")
+        app.char_switch_var.set(False)
+        app._on_character_switch_changed()
+        app.update_idletasks()
+        cfg = json.loads(_TMP_CFG.read_text(encoding="utf-8"))
+        _check(
+            bool(cfg["instances"]["leidian0"].get("switch_characters")) is False,
+            "personagens: desligar salva switch_characters=false na cópia",
+        )
+        _check("DESLIGADO" in app.char_switch_help.cget("text"), "personagens: texto mostra DESLIGADO")
     except BaseException:
         errors.append(traceback.format_exc())
         print("EXERCISE FAILED", flush=True)

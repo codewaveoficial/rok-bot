@@ -71,6 +71,21 @@ Seguranca
 - O botao "Parar" interrompe a automacao, fecha a instancia atual e para a
   sequencia na hora.
 
+Troca de personagens estrela
+----------------------------
+- Ligue em Bot > Configuracao > Personagens estrela (por instancia).
+- O bot le no jogo: avatar > Perfil > Configuracoes > Personagens. Ele percorre
+  SO os cartoes com estrela dourada (secao PERSONAGENS ESTRELA), na ordem da
+  lista; personagens normais (estrela cinza) nunca sao clicados.
+- Em cada estrela roda o ciclo completo dos modulos ativos. Depois de passar por
+  todas, volta para a primeira, confirma o ✓ verde e encerra a instancia;
+  no modo sequencial o emulador fecha e o bot vai para a proxima.
+- Cada troca e confirmada relendo a lista (✓ verde no alvo). Se nao houver
+  estrela ou a lista/contagem nao fechar, o bot nao troca e segue com o ativo.
+  Se uma troca falhar, ele nao roda tarefas no personagem incerto.
+- A troca nao usa slots manuais nem loops por personagem. Demora ~1 min por
+  troca (carregar o reino); o limite da visita sobe para 1800 s quando ligada.
+
 Ordem e prontidao dos modulos
 -----------------------------
 - Na aba Central, abaixo dos cartoes, aparece "Ordem ativa: ..." com os

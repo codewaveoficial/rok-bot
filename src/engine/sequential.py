@@ -428,6 +428,13 @@ def run_sequential_rounds(
     except (TypeError, ValueError):
         visit_timeout = 600.0
     visit_timeout = max(30.0, min(3600.0, visit_timeout))
+    try:
+        switch_visit_timeout = float(
+            config.get("sequential_visit_timeout_switch_s", 1800) or 1800
+        )
+    except (TypeError, ValueError):
+        switch_visit_timeout = 1800.0
+    switch_visit_timeout = max(60.0, min(7200.0, switch_visit_timeout))
 
     rounds = 0
     while not stop_event.is_set():
@@ -455,6 +462,18 @@ def run_sequential_rounds(
                 close_instance(inst, config, log)
                 continue
             timeout_s = visit_timeout
+            inst_cfg = (config.get("instances") or {}).get(inst.name) or {}
+            if bool(inst_cfg.get("switch_characters")):
+                # A visita percorre todos os personagens ESTRELA e volta ao
+                # primeiro; o limite de uma rodada simples (600 s) não basta.
+                boosted = max(visit_timeout, switch_visit_timeout)
+                if boosted > timeout_s:
+                    timeout_s = boosted
+                    log(
+                        inst.name,
+                        "Troca automática de personagens ESTRELA: tempo máximo "
+                        f"da visita ampliado para {timeout_s:.0f}s.",
+                    )
             if deadline is not None:
                 timeout_s = min(timeout_s, max(5.0, deadline - time.time()))
             run_worker(inst, only, timeout_s)

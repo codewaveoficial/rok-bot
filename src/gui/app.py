@@ -814,6 +814,40 @@ class BotApp(ctk.CTk):
         )
         C.ghost_button(row2, "Acordar tela", self.wake_screen, width=140).pack(side="left")
 
+        # Troca automática pelos personagens ESTRELA (lidos no jogo).
+        chars = C.card(wrap, fg_color=T.SURFACE_3, corner_radius=12)
+        chars.pack(fill="x", padx=6, pady=(10, 6))
+        ctk.CTkLabel(
+            chars,
+            text="Personagens estrela",
+            font=ctk.CTkFont(family=T.FONT_UI, size=13, weight="bold"),
+            text_color=T.TEXT,
+        ).pack(anchor="w", padx=12, pady=(10, 2))
+        self.char_switch_var = ctk.BooleanVar(value=False)
+        self.char_switch_cb = ctk.CTkCheckBox(
+            chars,
+            text="Trocar automaticamente pelos personagens ESTRELA desta instância",
+            variable=self.char_switch_var,
+            command=self._on_character_switch_changed,
+            fg_color=T.PRIMARY,
+            hover_color=T.PRIMARY_HOVER,
+            border_color=T.BORDER,
+            text_color=T.TEXT,
+            font=ctk.CTkFont(family=T.FONT_UI, size=12, weight="bold"),
+            corner_radius=6,
+        )
+        self.char_switch_cb.pack(anchor="w", padx=12, pady=(4, 2))
+        self.char_switch_help = ctk.CTkLabel(
+            chars,
+            text="",
+            text_color=T.MUTED,
+            wraplength=560,
+            justify="left",
+            anchor="w",
+        )
+        self.char_switch_help.pack(anchor="w", padx=12, pady=(0, 10))
+        self._refresh_character_panel()
+
         tips = C.card(wrap, fg_color=T.SURFACE_3, corner_radius=12)
         tips.pack(fill="x", padx=6, pady=(10, 6))
         ctk.CTkLabel(
@@ -844,6 +878,68 @@ class BotApp(ctk.CTk):
         )
         self.config_status_label.pack(anchor="w", padx=12, pady=(0, 12))
         self._refresh_config_panel()
+
+    def _on_character_switch_changed(self) -> None:
+        """Liga/desliga a rotação automática pelos personagens ESTRELA."""
+        inst = self.selected_instance()
+        if not inst:
+            return
+        bucket = self.config_data.setdefault("instances", {}).setdefault(inst.name, {})
+        bucket["switch_characters"] = bool(self.char_switch_var.get())
+        bucket.setdefault("switch_wait_s", 120)
+        save_config(self.config_data)
+        self.append_log(
+            inst.name,
+            "Troca automática de personagens ESTRELA: "
+            + (
+                "LIGADA (avatar → Configurações → Personagens; volta ao primeiro "
+                "e encerra a instância)."
+                if bucket["switch_characters"]
+                else "DESLIGADA (processa apenas o personagem ativo)."
+            ),
+        )
+        self._refresh_character_panel()
+
+    def _refresh_character_panel(self) -> None:
+        """Atualiza o cartão de personagens para a farm selecionada."""
+        var = getattr(self, "char_switch_var", None)
+        lbl = getattr(self, "char_switch_help", None)
+        if var is None or lbl is None:
+            return
+        inst = self.selected_instance()
+        if not inst:
+            var.set(False)
+            lbl.configure(
+                text="Selecione uma farm para configurar a troca de personagens.",
+                text_color=T.DIM,
+            )
+            return
+        bucket = (self.config_data.get("instances") or {}).get(inst.name) or {}
+        ensure_characters(bucket)
+        on = bool(bucket.get("switch_characters", False))
+        var.set(on)
+        configured = [
+            str(c.get("label") or c.get("discovered_name") or c.get("id"))
+            for c in bucket.get("characters") or []
+            if c.get("star") or c.get("discovered_name")
+        ]
+        extra = (
+            f"\nJá configurados: {', '.join(configured)}."
+            if configured
+            else "\nA lista de estrelas é lida do jogo a cada rodada; não precisa marcar slots."
+        )
+        lbl.configure(
+            text=(
+                ("LIGADO — " if on else "DESLIGADO — ")
+                + "o bot lê avatar → Perfil → Configurações → Personagens e percorre "
+                "SÓ os cartões com estrela dourada, na ordem da lista. Em cada um roda "
+                "o ciclo completo; ao terminar, reativa o primeiro e encerra a instância "
+                "(o modo sequencial fecha o emulador e vai para a próxima). "
+                "Sem estrela marcada, segue com o personagem ativo."
+                + extra
+            ),
+            text_color=T.TEXT if on else T.MUTED,
+        )
 
     def _build_placeholder_module(self, parent, title: str, message: str) -> None:
         wrap = ctk.CTkFrame(parent)
@@ -1933,7 +2029,7 @@ class BotApp(ctk.CTk):
                     "building_points": {},
                     "switch_characters": False,
                     "loops_per_character": 8,
-                    "switch_wait_s": 25,
+                    "switch_wait_s": 120,
                     "characters": [],
                 },
             )
@@ -2011,6 +2107,7 @@ class BotApp(ctk.CTk):
         self._refresh_train_tier_cal_status()
         self._refresh_gather_panel()
         self._refresh_config_panel()
+        self._refresh_character_panel()
         self._refresh_readiness()
 
     def _save_city_hall_level(self) -> None:

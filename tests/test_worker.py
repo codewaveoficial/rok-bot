@@ -35,15 +35,6 @@ def test_group_tasks_puts_gather_on_map() -> None:
     assert "gather" in [t.name for t in map_tasks]
 
 
-def test_should_switch_requires_two_characters() -> None:
-    worker = _worker()
-    instance_cfg = {"switch_characters": True, "characters": [{"id": "a", "enabled": True}]}
-    assert worker._should_switch(instance_cfg) is False
-    instance_cfg["characters"].append({"id": "b", "enabled": True})
-    worker.loops_on_character = 99
-    assert worker._should_switch(instance_cfg) is True
-
-
 def test_task_wants_zoom_uses_module_config() -> None:
     worker = _worker()
     task = next(t for t in worker._group_tasks({})[1] if t.name == "train")

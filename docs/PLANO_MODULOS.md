@@ -36,6 +36,11 @@ de Construções** (Prefeitura + pré-requisitos do planner, sem gemas/speedups,
 parando em obra/fila). Pesquisa, Hospital, Missões, VIP/Taverna, Escoteiros e
 Bárbaros precisam do MVP + validação ao vivo antes de ficar ligados.
 
+**Transversal entregue (29/12):** a **troca automática pelos personagens
+ESTRELA** (seção 3.14) já roda antes do ciclo: lê a lista no jogo, percorre as
+estrelas, confirma cada troca pelo ✓ verde, volta à primeira e encerra a
+instância. Foi validada no worker real com as 2 estrelas da leidian0.
+
 ---
 
 ## 2. Sequência correta do ciclo
@@ -498,6 +503,121 @@ ser ligados.
 
 ---
 
+### 3.14 Troca de personagens ESTRELA — transversal (antes do ciclo)
+
+**Pedido do usuário (29/12):** clicar na foto do jogador → Configurações →
+Personagem; o jogo lista os personagens. O bot deve **trocar de personagem e
+passar por todos os que forem estrela**, repetindo o processo em todas as
+contas da instância; depois de passar por todos, **voltar para o primeiro,
+encerrar e ir para a próxima instância**.
+
+**Fluxo real mapeado na leidian0 (4 personagens; 2 estrelas):**
+
+```
+cidade ou mapa → avatar (67,40)
+→ PERFIL DO GOVERNADOR → engrenagem "Configurações" (1085,590)
+→ CONFIGURAÇÕES → bloco "Personagens" (347,372)
+→ PERSONAGENS: "PERSONAGENS ESTRELA" (2) / "PERSONAGENS NORMAIS" (2)
+→ cartão com estrela dourada → "LOGIN DE PERSONAGEM"
+→ "Entrar com este personagem?" → [NÃO vermelho] [SIM ciano]
+→ carregamento / splash "Toque para Iniciar" → cidade
+→ pop-up INFO (ex.: muralha) → CONFIRMAR → HUD da cidade.
+```
+
+O cartão ativo tem um **✓ verde** à esquerda. O avatar abre o Perfil tanto na
+cidade quanto no mapa; a troca **não depende** de `is_in_city`.
+
+**Implementação.**
+- `src/vision/character_ui.py`: OCR/cor/forma dos títulos, cartões, estrela
+  **dourada** (só ela é alvo; a estrela cinza dos normais nunca), ✓ verde,
+  contagem do cabeçalho, rolagem/deduplicação por impressão digital do nome,
+  pontos de clique (avatar, engrenagem, Personagens), diálogo de login (texto
+  “Entrar com este personagem?” + blob ciano do SIM; o NÃO vermelho não é
+  candidato) e botão textual **CONFIRMAR** do INFO.
+- `src/tasks/switch_character.py`: navegação pelo fluxo real; `discover_stars`
+  lê todas as estrelas (rola até a contagem fechar) e volta à vista anterior;
+  `switch_to` acha o cartão, clica, escolhe só SIM, espera splash/login/cidade,
+  confirma INFO e **relê a lista exigindo ✓ verde no alvo**. Falhas não clicam
+  em personagem normal nem declaram troca sem confirmação.
+- `src/engine/characters.py`: `sync_star_characters` reaproveita a config de
+  uma entrada existente com o mesmo nome (tolerante a OCR) ou cria uma em
+  memória herdando CH/pontos/filas/treino da instância. Ordem = ordem da lista
+  do jogo; entradas antigas ficam preservadas, mas fora da rotação.
+- `src/engine/worker.py`: a rotação `switch_characters` é **uma camada antes do
+  ciclo**. Descobre as estrelas uma vez por visita, garante a primeira ativa e,
+  a cada ciclo completo, avança para a próxima; ao fim, reativa a primeira,
+  confirma e encerra. Cooldowns/caches por personagem são zerados, então o 2º
+  personagem também tenta Treino/Construções no mesmo ciclo. Sem estrela/lista
+  ilegível, cai para o ativo (não troca); se uma troca não for confirmada,
+  **aborta a rodada** sem rodar tarefas no personagem incerto.
+- `src/engine/sequential.py`: com a troca ligada, o limite da visita sobe para
+  `sequential_visit_timeout_switch_s` (padrão **1800 s**), pois cada troca
+  carrega o reino (~1 min) e relê a lista. Depois da volta ao primeiro, o worker
+  encerra; o orquestrador fecha o emulador e abre a próxima instância.
+- GUI: **Bot → Configuração → Personagens estrela** (checkbox por instância,
+  liga/desliga `switch_characters`, texto explicativo e estado atual).
+
+**Decisões de segurança.**
+- Só cartões com **estrela dourada**; clicar no cartão de um normal é proibido.
+- Diálogo de login: só o blob **ciano** (SIM); nunca o vermelho (NÃO).
+- Sem confirmação do ✓ verde, não avança e não marca o alvo como ativo.
+- Sem estrelas/contagem inconsistentes: não troca; processa só o ativo.
+- Não usa `clear_ui` no fluxo de troca: num teste ao vivo ele clicou no
+  topo-direito da HUD e abriu "Reabastecer Recursos" (o `city_button` também
+  classificou a cidade como mapa). A troca passou a usar o avatar direto e
+  alvos/backs pontuais.
+
+**Validação ao vivo (leidian0, 29/12).**
+- A lista real tem 4 cartões: 2 estrelas (`rksA001`, `RKS Murok 2`) e 2 normais
+  (`Drogon BR`, `Governador2344405`). Descoberta leu **2 estrelas**,
+  contagem 2, ativo `rksA001`; ao voltar para a lista com `RKS Murok 2` ativa,
+  leu corretamente o ✓ no segundo cartão. A rolagem por 1 tela foi testada à
+  parte com frames reais (mesma identidade/✓).
+- Troca real `rksA001 → RKS Murok 2`: cartão 875,268 → diálogo → SIM 813,510 →
+  splash → cidade do Murok (poder 757.885, VIP 6). O retorno
+  `RKS Murok 2 → rksA001` também foi confirmado pelo ✓ verde. No teste de ida e
+  volta, `switch_to` retornou **True** nas duas direções (281 s e 242 s) com as
+  mensagens “ativo após a troca = RKS Murok 2 … confere” e “= rksA001 … confere”.
+- **Worker completo (`--serve leidian0 --only popups,city_collect --once`):**
+  descobriu 2 estrelas, rodou o ciclo em `rksA001`, trocou para `RKS Murok 2`
+  (✓ conferido), rodou o ciclo (Coleta cidade **9 → 0 bolhas**), voltou para
+  `rksA001` (✓ conferido) e encerrou: “todos os 2 personagens ESTRELA passaram;
+  primeiro reativado” → “Roleta ESTRELA completa… encerrando worker” →
+  “Worker parado”. Log: `captures/personagens_worker_roleta_estrela_r12.log`.
+- **Bug de visão encontrado no teste:** a cidade do `rksA001` era lida como
+  mapa — o template `city_button` casava com o botão de **mapa** da cidade a
+  **0.825** (limiar 0.80). Isso fazia `go_city`/Coleta cidade falharem no 1º
+  ciclo do worker. Corrigido em `src/tasks/base.py`: limiar do `city_button`
+  para **0.90** (no mapa real o score é **0.997**). Depois da correção, um ciclo
+  só de Coleta cidade na mesma conta coletou **5 → 0 bolhas** no `rksA001`.
+  A troca em si não dependia de `is_in_city` (usa o avatar direto, que abre o
+  Perfil na cidade e no mapa).
+- **Limitação:** a rolagem para >2 estrelas e o caso “sem estrelas/contagem
+  inconsistente” estão cobertos por testes com frames sintéticos, não por uma
+  conta real com mais estrelas. A lista descoberta/entradas automáticas não são
+  gravadas no config; a validação com as tarefas completas (Treino/Construções/
+  Coleta mapa) no worker após a correção do `city_button` ainda não foi refeita —
+  os ciclos do worker usaram só Pop-ups + Coleta cidade. O `clear_ui`/detector
+  de convite de aliança do módulo Pop-ups ainda pode abrir “Reabastecer
+  Recursos”/“Centro de Alianças” em quadros da cidade; a troca não usa esses
+  detectores, mas o módulo Pop-ups continua com esse risco pré-existente.
+
+**Riscos / próximos passos.**
+- A lista descoberta não é persistida no config; entradas por personagem só
+  persistem se o usuário/config já as tiver. Se quiser, adicionar um botão
+  "Ler estrelas e salvar" na GUI.
+- OCR de nomes pode variar; a identidade usa hash do nome + comparação
+  tolerante. Nomes muito parecidos/emoji podem exigir calibração.
+- Se o jogo mudar layout/diálogo, recalibrar as ROIs e capturar novos frames
+  como fixtures.
+- Próxima validação: rodar o worker com as tarefas completas
+  (Treino/Construções/Coleta mapa) depois da correção do `city_button`, validar
+  uma conta com >2 estrelas em campo e corrigir o fallback do módulo Pop-ups
+  (`clear_ui`/convite de aliança) que abriu "Reabastecer Recursos"/"Centro de
+  Alianças" em quadros da cidade.
+
+---
+
 ## 4. Checklist de templates e capturas
 
 Assets atuais em `src/assets/pt/`: 39 PNGs (treino, coleta, busca, tropas,
@@ -568,13 +688,14 @@ topo). Os itens abaixo são **capturas PT 1280×720** com a GUI
 
 | Fase | Módulos | Entregável | Critério de aceite |
 |------|---------|------------|--------------------|
-| 0 (feita) | Sequência/prontidão/Treino + guardas | `sequence.py`, ordem no worker/GUI/CLI, readiness cobrindo todos, chaves de Treino, captcha antes de cada tarefa + no `tap_xy` + 2 leituras, popups com guarda de login/retorno honesto/between-phase, Construções MVP | `358+ testes`, `--plan`, smokes, build/release |
+| 0 (feita) | Sequência/prontidão/Treino + guardas | `sequence.py`, ordem no worker/GUI/CLI, readiness cobrindo todos, chaves de Treino, captcha antes de cada tarefa + no `tap_xy` + 2 leituras, popups com guarda de login/retorno honesto/between-phase, Construções MVP | `388+ testes`, `--plan`, smokes, build/release |
 | 1 (parcial) | Captcha + Pop-ups | Feito: guarda antes de cada tarefa e no `tap_xy`, 2 leituras negativas, frame salvo, guarda de login, retorno honesto, limpeza antes do mapa, fixture real da Forja, testes. Falta: template real de captcha, `confirm`/`claim`, fixtures de busca/Tropas/persistência, limpeza no meio da cidade | Testes + pausa/retomada ao vivo; nenhum clique no desafio; captcha real capturado |
 | 2 (MVP validado ao vivo) | Construções | MVP fail-closed: só Prefeitura + cadeia real recursiva, 1 ação/ciclo, nega gemas/speedups, para em obra/fila, confirma por timer (ícone verde), recentraliza/reaplica zoom, cooldown 300 s; testes com frames reais | Bot iniciou **Quartel 10→11** ao vivo (timer 11:10:33, sem gemas/speedups); parada em fila validada; **falta um ciclo de sucesso completo após a correção do OCR do timer** |
 | 3 | Pesquisa | Corrigir gate, capturar `research`, OCR de tecnologia/fila, negar gemas | Testes + 1 pesquisa ao vivo; fila/estado conferidos |
 | 4 | Hospital, Missões, VIP/Taverna | Capturas + OCR restrito + negação; confirmar recompensa/cura; alinhar zoom da Taverna | Testes + validação ao vivo de cada um |
 | 5 | Bárbaros, Escoteiros | `search_barbarian`, confirmar marcha, cooldown/orçamento; validar campo/`explore` | Testes + lista Tropas com marcha mista |
 | 6 | Acabamento | Calibrar leidian1 (Treino), fixtures de outra era, HUD da Aliança | Ciclo completo ao vivo nas duas farms |
+| 7 (feita) | Troca de personagens ESTRELA | `character_ui.py` + `switch_character.py` + rotação no worker + GUI (Configuração) + timeout de visita 1800 s + limiar do `city_button` 0,90 | 388 testes; roundtrip ao vivo `rksA001 ↔ RKS Murok 2` com ✓ verde; worker `--once` percorreu as 2 estrelas, voltou à primeira e encerrou; coleta da cidade do `rksA001` validada após o limiar; smokes 33/46 |
 
 **Por que essa ordem?** Primeiro o que protege a conta (captcha/popups e negação
 de gemas nas Construções), depois os módulos que já têm fluxo/plano mais

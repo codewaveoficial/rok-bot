@@ -54,7 +54,7 @@ class CharactersWindow(ctk.CTkToplevel):
         self.loops_var = ctk.StringVar(value=str(self.bucket.get("loops_per_character", 8)))
         ctk.CTkEntry(opts, textvariable=self.loops_var, width=60).pack(side="left", padx=8)
         ctk.CTkLabel(opts, text="Espera pós-troca (s)").pack(side="left", padx=(12, 0))
-        self.wait_var = ctk.StringVar(value=str(self.bucket.get("switch_wait_s", 25)))
+        self.wait_var = ctk.StringVar(value=str(self.bucket.get("switch_wait_s", 120)))
         ctk.CTkEntry(opts, textvariable=self.wait_var, width=60).pack(side="left", padx=8)
 
         ctk.CTkLabel(
@@ -186,7 +186,7 @@ class CharactersWindow(ctk.CTkToplevel):
         try:
             self.bucket["switch_wait_s"] = max(5, int(self.wait_var.get()))
         except ValueError:
-            self.bucket["switch_wait_s"] = 25
+            self.bucket["switch_wait_s"] = 120
         chars = self._collect()
         self.bucket["characters"] = chars
         if chars:

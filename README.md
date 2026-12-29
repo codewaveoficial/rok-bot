@@ -60,6 +60,7 @@ os templates não batem.
 | **Coleta na cidade** | ✅ Pronto | Na cidade, reconhece as bolhas de recurso (milho/comida, tora/madeira, pedra, moeda/ouro) pelo **ícone dentro do cartão** — funciona tanto com o cartão bege quanto com o branco (as bolhas pulsam) — e toca **uma vez por tipo**: no jogo, 1 toque coleta todas as bolhas daquele recurso (validado ao vivo: 3 comidas, 2 pedras, 2 madeiras e 2 ouros sumiram, um tipo por toque). Redetecta ao fim de cada passada, só repete para o que ficou e nunca clica onde a bolha já sumiu. Não confunde com setas de upgrade, treino ou balões de texto; só age com a HUD da cidade (martelo/globo) e fora da tela de login | Módulo **Coleta cidade** ligado (novo padrão: ligado; aparece em **Bot → Central → Módulos**). Não precisa capturar template |
 | **Aliança (ajuda)** | ✅ Pronto | No canto inferior direito, quando há ajuda pendente, aparece a bolha branca com o **aperto de mão** (Ajuda da Aliança) e um badge vermelho. O bot reconhece o aperto de mão pelo ícone (template embutido — não confunde com o badge vermelho do menu azul), toca **uma vez** e o jogo **ajuda todos os membros de uma vez** (toast “Você ajudou todos os membros.”); o widget some. Confirma pelo toast e/ou pelo desaparecimento do botão. Se o toque for engolido, repete uma vez; se não confirmar, **não** declara sucesso. Não abre painel nem procura “Ajudar tudo” (nessa versão o toque já ajuda todos) | Módulo **Aliança** ligado (novo padrão: ligado) e a conta estar em uma aliança. Não precisa capturar template |
 | **Pop-ups** | ✅ Pronto (sempre ativo) | Fecha X por **forma** (cinza/branco/dourado/vermelho), cor ou template; promo/loja só com **back** (validado ao vivo em “ESPECIAIS DA FORJA”); não mexe em treino/upgrade/Tropas; guarda de login; se o popup persistir, avisa e **não** declara sucesso; roda de novo antes do mapa | `close`; `confirm`/`claim` ajudam em recompensa |
+| **Personagens estrela (troca automática)** | ✅ Pronto | No jogo: **avatar → Perfil → Configurações → Personagens**. Lê os cartões da seção **PERSONAGENS ESTRELA** (estrela dourada), ignora os normais, e processa um ciclo completo em cada estrela, na ordem da lista; ao fim **reativa a primeira** e encerra a instância (o modo sequencial fecha o emulador e vai para a próxima). Cada troca é confirmada relendo a lista e exigindo o **✓ verde** no cartão do alvo; nunca clica em NÃO nem em personagem normal. Se não houver estrela/lista ilegível, não troca e segue com o ativo | Ligar **Configuração → Personagens estrela** + Tesseract. Não precisa marcar slot |
 | **Construções (Prefeitura)** | ⚠️ Parcial — **MVP validado ao vivo** | **Rush da Prefeitura pela cadeia real do jogo:** segue “Ir” recursivamente (ex.: Hospital 16 → Quartel 11), validando cada prédio pelo título; nunca fillers; OCR do painel real; clica **só** em “Aprimorar”, uma vez; **nunca** “Instantâneo/Acelerar/Comprar” como allow; para sem seta verde (obra/fila); confirma pelo **timer de obra** (ícone verde ancorado); recentraliza a câmera e reaplica o zoom; cooldown 300 s. **Ao vivo:** o bot iniciou o **Quartel 10→11** (timer 11:10:33, recursos caíram) sem gemas/speedups; a confirmação do timer falhou na execução (ROI) e foi corrigida/testada no frame real — falta um ciclo de sucesso completo pós-correção | Marcar Prefeitura (no zoom do módulo) + **Nível atual da Prefeitura** + Tesseract. Ver seção 3.9 do plano |
 | **Hospital** | ⚠️ Parcial | Heurística de cruz vermelha + fallback de botão azul; o ponto do Hospital ainda não é usado pelo task | `hospital` marcado + `hospital_wounded`/`heal`/`confirm` (ver plano) |
 | **Missões** | ⚠️ Parcial | Badge vermelho lateral; fallback de botão azul (risco de “Ir”) | `quest`/`daily_quest`/`chapter_quest` + `claim` (ver plano) |
@@ -218,13 +219,57 @@ No **modo sequencial**, ao terminar a coleta a instância é finalizada: o worke
 encerra, o bot **fecha o emulador** e passa para a próxima. Se a coleta não agiu
 (sem filas, incerta ou falhou), a instância também é finalizada ao fim do ciclo —
 a próxima rodada, depois da hibernação, tenta de novo. Se a troca automática de
-personagens estiver ligada, o comportamento antigo é mantido (pode rodar mais de
-um ciclo antes de sair). No **modo paralelo**, o ciclo se repete e o worker
-hiberna conforme a coleta.
+personagens ESTRELA estiver ligada, a instância só é finalizada depois de o bot
+passar por **todas as estrelas**, reativar a **primeira** e confirmar o ✓ verde;
+aí o emulador fecha e o sequencial abre a próxima instância. O limite de tempo
+da visita é ampliado automaticamente (`sequential_visit_timeout_switch_s`,
+padrão 1800 s). No **modo paralelo**, o ciclo se repete e o worker hiberna
+conforme a coleta.
 
 A coleta **não** é mais bloqueada por uma ação na cidade: antes o mapa só rodava
 quando nenhuma tarefa de cidade tinha agido; agora o ciclo inteiro roda na mesma
 rodada.
+
+### Troca automática de personagens ESTRELA
+
+Ligue em **Bot → Configuração → Personagens estrela** (ou
+`instances.<nome>.switch_characters = true`). O bot lê a lista no jogo a cada
+rodada:
+
+1. **avatar → PERFIL DO GOVERNADOR → engrenagem Configurações → bloco
+   Personagens** (o avatar abre o perfil tanto na cidade quanto no mapa);
+2. rola a lista, confere a contagem do cabeçalho **PERSONAGENS ESTRELA** e
+   coleta só os cartões com **estrela dourada** (nome por OCR e impressão
+   digital do cartão para não duplicar ao rolar). Personagens normais (estrela
+   cinza) nunca são clicados;
+3. se o primeiro da lista não for o ativo, toca no cartão → diálogo
+   **“Entrar com este personagem?”** → **SIM** (botão ciano; o **NÃO** vermelho
+   nunca é alvo) → espera o splash/login (“Toque para Iniciar”) e a cidade; o
+   pop-up **INFO → CONFIRMAR** (ex.: muralha) é confirmado pelo texto;
+4. relê a lista e exige o **✓ verde** no cartão do alvo para considerar a troca
+   feita;
+5. roda o **ciclo completo** nesse personagem (módulos ativos, com a config
+   dele);
+6. repete para cada estrela; ao terminar, **volta para a primeira**, confirma o
+   ✓ verde e encerra a instância. No modo sequencial o emulador fecha e o bot
+   vai para a próxima.
+
+**Config por personagem:** se `characters` tiver uma entrada com o mesmo nome
+(comparação tolerante a ruído de OCR), o bot usa o CH/pontos/filas/treino dessa
+entrada; se não houver, cria uma entrada em memória herdando os padrões da
+instância. A lista descoberta **não é gravada** no config automaticamente.
+Estrelas fora da lista do jogo não entram na rotação.
+
+**Quando não troca:** sem nenhuma estrela, ou se a contagem do cabeçalho não
+fechar com os cartões lidos, o bot não troca e roda só o personagem ativo. Se a
+troca não for confirmada, ele **não** roda tarefas no personagem incerto e
+encerra a rodada; na próxima, relê a lista. A ordem é a da lista do jogo; os
+campos antigos `loops_per_character`/slots manuais não são mais usados.
+
+**Tempo:** cada troca inclui carregar o reino (~1 min) e reler a lista; por isso
+o modo sequencial amplia o limite da visita para
+`sequential_visit_timeout_switch_s` (padrão **1800 s**) quando a troca está
+ligada. O botão **Parar** interrompe a visita e fecha a instância.
 
 ### Hibernação / pausa entre rodadas
 
@@ -434,13 +479,19 @@ LDPlayer. Chaves principais:
   "gather_hibernate_max_minutes": 10,
   "sequential_instances": true,
   "sequential_visit_timeout_s": 600,
+  "sequential_visit_timeout_switch_s": 1800,
   "tasks": { "popups": true, "train": true },
   "modules": { "train": { "use_zoom": false }, "upgrade": { "use_zoom": true } }
 }
 ```
 
 Por instância (`leidian0`, …): pontos de prédios, campos de treino, `empty_click`,
-personagens, filas de coleta. Exemplo comentado: `config.example.json`.
+personagens, filas de coleta. Para a troca automática: `switch_characters`
+(ligado pelo checkbox da GUI), `switch_wait_s` (padrão **120 s**; o código usa
+no mínimo 120 s para o carregamento do reino) e `characters` (entradas
+opcionais por personagem, casadas pelo nome). `loops_per_character` e
+`slot_index`/`tap_point` são legado e não são usados pela troca ESTRELA.
+Exemplo comentado: `config.example.json`.
 
 Se o ADB do LDPlayer usar outra porta, defina `adb_serial_overrides`:
 
@@ -466,6 +517,9 @@ a hibernação e recomeça. No modo paralelo (`sequential_instances: false`), to
 os workers rodam ao mesmo tempo (em processos separados; instância única em
 thread). Prioridade: **pop-ups/captcha → cidade (hospital, coleta, upgrade,
 pesquisa, treino, missões, VIP, aliança) → mapa (escoteiros, coletas, bárbaros)**.
+Com a troca ESTRELA ligada, antes do ciclo o worker lê a lista de personagens e,
+a cada ciclo completo, troca para a próxima estrela; ao fim reativa a primeira e
+só então encerra a visita.
 
 ```
 main.py / run.bat     → sobe a GUI
@@ -558,6 +612,9 @@ Checklist para entregar a um amigo/cliente:
 | Treino rodava com a vista do mapa | `prepare_city_view` pulava o retorno à cidade quando `gather` estava ligado | Corrigido: `prepare_city_view` sempre garante a cidade e `TrainTask` confirma `is_in_city` antes de treinar (volta pelo castelo) |
 | 2ª/3ª fila de coleta "buga" e volta para a cidade | Conta sem vaga de marcha ou sem tropa suficiente: o botão MARCHAR fica desabilitado | Não é bug: o bot detecta, avisa "sem tropas/marcha livre; cancelando as filas restantes", fecha o painel com o back e volta à cidade. Aumente as vagas de marcha (Prefeitura/Centro de Aliança) ou reduza as filas. O `_open_search` também foi corrigido: se o painel de busca não abrir, reclica a lupa (até 3 tentativas) e retorna falha em vez de clicar às cegas no mapa |
 | Treino fica em IDLE com "condição ainda não pronta" | Falso positivo de overlay na cidade (`blue_panel` em tela escura/azulada ou convite de aliança detectado com botões azuis soltos) | Corrigido: `blue_panel` exige azul vivo; o convite de aliança exige os 2 botões colados e da mesma altura; o OCR não casa mais tokens de 1 letra com "prefeitura". Se continuar, rode `python -m src.cli --probe` e veja a linha `Tela:` |
+| Cidade lida como mapa / Coleta cidade "vista da cidade indisponível" | O botão de **mapa** da cidade casava com o template `city_button` a ~0.825 (limiar antigo 0.80) | Corrigido: limiar do `city_button` subiu para **0.90** (mapa real ~0.997); a troca de personagens também não depende de `is_in_city` (toca o avatar direto). Rode `--probe` para conferir `Tela:` |
+| Troca de personagens não abre a lista / fica voltando | OCR de "Personagens" falhou ou a tela de Configurações foi lida como Perfil (banner "Governador ...") | Corrigido: `looks_like_profile` exige "PERFIL" ou rótulos da barra do perfil; há pontos visuais de fallback para a engrenagem (1085,590) e o bloco Personagens (336,371). Veja `logs/troca_timeout_*.png` / `logs/personagem_alvo_*.png` |
+| Troca demora e estoura o tempo | Carregar o reino após SIM leva ~70–90 s | `switch_wait_s` padrão **120 s** (o código usa no mínimo 120 s); com troca ligada o modo sequencial usa `sequential_visit_timeout_switch_s` (**1800 s**) |
 | Janelas do ADB piscando ao rodar o `.exe` | Subprocessos sem `CREATE_NO_WINDOW` | Corrigido: todos os subprocessos (ADB, ldconsole, workers e OCR) rodam escondidos |
 | Treino "roda duas vezes" e depois vai para a coleta | Não é treino duplicado: o ciclo seguinte reabre os 4 campos só para confirmar "já treinando" (`ícone >>`) | Agora o Treino tem **cooldown de 180s** (`task_cooldowns_s` no config) e o "desmarcar" checa a seleção só perto do campo — o 2º ciclo não reabre os campos e a coleta roda em seguida |
 | Treino clicava no botão de informações de **outro campo** (ex.: Estábulo) ou o menu radial de um campo atrapalhava o próximo | O menu radial (info / >> / treinar / alvo) fica aberto na cidade e o clique no campo seguinte podia cair num botão dele. Ao clicar num campo com tropa pronta, o 1º toque abre a coleta/UI. O “ponto vazio” também podia cair num prédio, e o retry antigo dava falso positivo nas bolhas de treino (gastava ~30 s antes do 1º campo) | Corrigido: sequência **campo → vazio → campo** (o 1º toque pode abrir a coleta; o clique no vazio fecha; o 2º toque abre o treino). Limpa a UI antes do loop, antes de cada campo e antes de reclicar (painel de treino fecha com back/X, popup/recompensa com `clear_ui`, menu radial fecha no vazio). O ponto “vazio” é validado: só clica se o patch parecer terreno (não prédio/botão/painel). Removido o retry ruidoso. Validado ao vivo: começou com um menu radial aberto, foi limpo e passou por Quartel → Campo de arqueiros → Estábulo com a sequência, sem cliques errados |
@@ -624,3 +681,17 @@ Construções agora, o bot abre Prefeitura → “Ir” → Hospital → “Ir�
 vê o Quartel sem seta verde e para sem clicar em acelerar/comprar; quando o
 Quartel terminar, ele tenta o Hospital 15→16 (pode faltar recurso; nesse caso
 para com segurança).
+
+**Troca de personagens (29/12):** a **leidian0** ficou com
+`switch_characters=true` (2 estrelas: `rksA001` e `RKS Murok 2`), `switch_wait_s`
+**120** e `sequential_visit_timeout_switch_s` **1800**; a leidian1 ficou com a
+troca **desligada**. O worker real (`--serve leidian0 --only
+popups,city_collect --once`) percorreu as 2 estrelas, confirmou cada troca pelo
+✓ verde, voltou para `rksA001` e encerrou; log em
+`captures/personagens_worker_roleta_estrela_r12.log`. A descoberta/entradas
+automáticas **não são salvas** no config (a lista é relida no jogo a cada
+rodada); `characters` ainda tem só a entrada antiga. A coleta da cidade do
+`rksA001`, que falhava por um falso positivo do `city_button`, foi corrigida
+(limiar 0,90) e validada depois (5 → 0 bolhas). O módulo **Pop-ups** ainda pode
+abrir “Reabastecer Recursos” quando um convite de aliança aparece e o `clear_ui`
+procura X no topo; é um risco pré-existente do Pop-ups, não da troca.
