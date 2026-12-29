@@ -122,8 +122,14 @@ def test_await_march_sent_retries_once_then_fail() -> None:
     assert len([t for t in ctx.taps if "repetir" in t[2]]) == 1
 
 
-def test_await_march_sent_disabled_button_reports_no_troops() -> None:
-    """Botão cinza até o fim do timeout = sem tropa/marcha livre (cancela as demais)."""
+def test_await_march_sent_disabled_button_after_click_is_unconfirmed() -> None:
+    """Botão cinza DEPOIS do clique não prova "sem tropas".
+
+    Ao vivo (leidian1): Madeira e Pedra saíram, o painel demorou a fechar e o
+    botão ficou desabilitado. Antes isso virava "no_troops" e cancelava as
+    demais filas. Agora devolve "fail" (não confirmei) e o run reconfere a
+    lista de Tropas antes de concluir que nada foi enviado.
+    """
     grey = _draw_march(_blank(), *MARCH_BUTTON, color=(150, 150, 150))
     ctx = _Ctx([grey])
     result = GatherTask()._await_march_sent(
@@ -135,8 +141,9 @@ def test_await_march_sent_disabled_button_reports_no_troops() -> None:
         timeout_s=0.2,
         retry_after_s=0.05,
     )
-    assert result == "no_troops"
+    assert result == "fail"
     assert ctx.taps == []
+    assert any("não confirmei o envio" in line for line in ctx.logs)
 
 
 def test_cancel_march_ui_never_taps_top_of_screen() -> None:

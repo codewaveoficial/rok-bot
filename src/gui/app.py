@@ -376,7 +376,7 @@ class BotApp(ctk.CTk):
         self._refresh_readiness()
 
     def _build_bot_tab(self, parent) -> None:
-        """Etapa Bot: barra de farm + abas (Central, Treino, Construções, Coletas, Configuração)."""
+        """Etapa Bot: barra de farm + abas (Central, Treino, Construções, Coletas, Hibernação, Configuração)."""
         # ---- barra de farm: fica visível em todas as abas ----
         farm_bar = ctk.CTkFrame(parent, fg_color="transparent")
         farm_bar.pack(fill="x", padx=14, pady=(10, 2))
@@ -432,6 +432,7 @@ class BotApp(ctk.CTk):
         tab_train = self.bot_tabs.add("Treino")
         tab_buildings = self.bot_tabs.add("Construções")
         tab_gather = self.bot_tabs.add("Coletas")
+        tab_hibernate = self.bot_tabs.add("Hibernação")
         tab_config = self.bot_tabs.add("Configuração")
         self.bot_tabs.set("Central")
 
@@ -514,6 +515,20 @@ class BotApp(ctk.CTk):
             text_color=T.MUTED,
         ).pack(side="left", padx=(10, 0), pady=(2, 0))
 
+        # Ordem ativa (só os módulos ligados, na sequência do ciclo). Fica
+        # ANTES dos cartões para aparecer sem rolar; atualiza junto com a
+        # prontidão, sempre que o usuário marca/desmarca um módulo.
+        self.order_hint = ctk.CTkLabel(
+            modules_wrap,
+            text="",
+            font=ctk.CTkFont(family=T.FONT_UI, size=11),
+            text_color=T.MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=600,
+        )
+        self.order_hint.pack(fill="x", padx=18, pady=(4, 2))
+
         modules = ctk.CTkFrame(modules_wrap, fg_color="transparent")
         modules.pack(fill="x", padx=14, pady=(6, 12))
         self._modules_frame = modules
@@ -591,6 +606,7 @@ class BotApp(ctk.CTk):
         self._build_train_module(tab_train)
         self._build_buildings_module(tab_buildings)
         self._build_gather_module(tab_gather)
+        self._build_hibernate_module(tab_hibernate)
         self._build_config_module(tab_config)
         self._refresh_readiness()
 
@@ -851,7 +867,6 @@ class BotApp(ctk.CTk):
             GATHER_RESOURCE_LABELS,
             GATHER_RESOURCES,
             normalize_gather_queues,
-            resource_selection,
         )
 
         wrap = ctk.CTkScrollableFrame(parent, fg_color="transparent")
@@ -861,20 +876,22 @@ class BotApp(ctk.CTk):
             wrap,
             "Coletas no mapa",
             None,
-            badge="Recursos",
+            badge="Filas",
             badge_color=T.BLUE,
         )
 
         # As bolhas da cidade são um módulo separado (Bot → Central → Módulos).
-        # Deixa a ponte no topo da aba Coletas para o usuário achar o controle.
+        # Explica também que cada linha abaixo é UMA fila de marcha.
         note = ctk.CTkFrame(wrap, fg_color=T.SURFACE_2, corner_radius=12)
         note.pack(fill="x", padx=6, pady=(0, 4))
         ctk.CTkLabel(
             note,
             text=(
-                "Bolhas da cidade: o módulo “Coleta cidade” (Central → Módulos) "
-                "já vem ligado e toca uma vez por tipo — um toque coleta todas "
-                "as bolhas do mesmo recurso."
+                "Cada linha é uma fila de marcha: marque a fila, escolha o recurso e "
+                "o nível. Pode repetir o mesmo recurso em filas diferentes (ex.: "
+                "3× Madeira) — cada fila marcada envia 1 marcha. As bolhas da cidade "
+                "são o módulo “Coleta cidade” (Central → Módulos) e vêm ligadas; "
+                "1 toque coleta todas as bolhas do mesmo recurso."
             ),
             text_color=T.MUTED,
             justify="left",
@@ -895,42 +912,61 @@ class BotApp(ctk.CTk):
         res_inner.pack(fill="x", padx=14, pady=8)
         C.section_title(
             res_inner,
-            "Recursos que o bot vai coletar",
+            "Filas de coleta (cada fila = 1 marcha)",
             None,
         ).pack(fill="x", anchor="w")
 
         head = ctk.CTkFrame(res_inner, fg_color="transparent")
         head.pack(fill="x", padx=6, pady=(8, 2))
         head_font = ctk.CTkFont(family=T.FONT_UI, size=11, weight="bold")
+        ctk.CTkLabel(head, text="FILA", text_color=T.MUTED, font=head_font).pack(
+            side="left", padx=(12, 0)
+        )
         ctk.CTkLabel(head, text="RECURSO", text_color=T.MUTED, font=head_font).pack(
-            side="left"
+            side="left", padx=(54, 0)
         )
         ctk.CTkLabel(head, text="NÍVEL", text_color=T.MUTED, font=head_font).pack(
-            side="left", padx=(168, 0)
+            side="left", padx=(96, 0)
         )
 
         queues = normalize_gather_queues(self._gather_queues_source())
-        selection = resource_selection(queues)
-        for res_key in GATHER_RESOURCES:
-            label = GATHER_RESOURCE_LABELS.get(res_key, res_key)
-            item = selection.get(res_key, {"enabled": False, "level": 1})
+        labels = [GATHER_RESOURCE_LABELS.get(r, r) for r in GATHER_RESOURCES]
+        for i, q in enumerate(queues):
             row = ctk.CTkFrame(res_inner, fg_color=T.SURFACE_3, corner_radius=10)
             row.pack(fill="x", padx=4, pady=2)
-            enabled = ctk.BooleanVar(value=bool(item.get("enabled")))
+            enabled = ctk.BooleanVar(value=bool(q.get("enabled")))
             ctk.CTkCheckBox(
                 row,
-                text=label,
+                text=f"Fila {i + 1}",
                 variable=enabled,
-                width=152,
+                width=88,
                 command=self._on_gather_queue_changed,
                 fg_color=T.GREEN,
                 hover_color=T.GREEN_DARK,
                 border_color=T.BORDER,
                 text_color=T.TEXT,
                 font=ctk.CTkFont(family=T.FONT_UI, size=13, weight="bold"),
-            ).pack(side="left", padx=(12, 8), pady=7)
+            ).pack(side="left", padx=(10, 6), pady=7)
+            res_key = str(q.get("resource", "food"))
+            res_label = GATHER_RESOURCE_LABELS.get(res_key, labels[0])
+            res_var = ctk.StringVar(value=res_label)
+            res_menu = ctk.CTkOptionMenu(
+                row,
+                values=labels,
+                variable=res_var,
+                width=140,
+                height=30,
+                command=lambda _v: self._on_gather_queue_changed(),
+                fg_color=T.SURFACE_2,
+                button_color=T.SURFACE_HOVER,
+                button_hover_color=T.BORDER,
+                dropdown_fg_color=T.SURFACE_2,
+                dropdown_hover_color=T.SURFACE_3,
+                corner_radius=8,
+            )
+            res_menu.pack(side="left", padx=(0, 10))
             ctk.CTkLabel(row, text="Nível", text_color=T.MUTED).pack(side="left")
-            lvl = max(1, min(12, int(item.get("level", 1))))
+            lvl = max(1, min(12, int(q.get("level", 1))))
             lvl_var = ctk.StringVar(value=str(lvl))
             lvl_menu = ctk.CTkOptionMenu(
                 row,
@@ -950,7 +986,8 @@ class BotApp(ctk.CTk):
             self.gather_rows.append(
                 {
                     "enabled": enabled,
-                    "resource_key": res_key,
+                    "resource_var": res_var,
+                    "resource_menu": res_menu,
                     "level": lvl_var,
                     "lvl_menu": lvl_menu,
                 }
@@ -961,58 +998,113 @@ class BotApp(ctk.CTk):
             text="",
             text_color=T.DIM,
             anchor="w",
-            wraplength=465,
+            wraplength=520,
             justify="left",
         )
         self.gather_status.pack(anchor="w", padx=4, pady=(6, 2))
 
-        # ------------------------------------------------------- hibernação
-        hib_card = C.card(wrap, fg_color=T.SURFACE_2, corner_radius=14)
-        hib_card.pack(fill="x", padx=6, pady=(0, 6))
-        hib_inner = ctk.CTkFrame(hib_card, fg_color="transparent")
-        hib_inner.pack(fill="x", padx=14, pady=8)
-        C.section_title(
-            hib_inner,
+        self._refresh_gather_panel()
+
+    def _build_hibernate_module(self, parent) -> None:
+        """Aba Hibernação: faixa de pausa sorteada (mín–máx) + ordem do ciclo."""
+        wrap = ctk.CTkScrollableFrame(parent, fg_color="transparent")
+        wrap.pack(fill="both", expand=True, padx=8, pady=8)
+
+        C.module_header(
+            wrap,
             "Hibernação / pausa entre rodadas",
+            "O tempo é sorteado a cada rodada dentro da faixa escolhida.",
+            badge="sorteio",
+            badge_color=T.BLUE,
+        )
+
+        card = C.card(wrap, fg_color=T.SURFACE_2, corner_radius=14)
+        card.pack(fill="x", padx=6, pady=(0, 6))
+        inner = ctk.CTkFrame(card, fg_color="transparent")
+        inner.pack(fill="x", padx=14, pady=10)
+        C.section_title(
+            inner,
+            "Faixa de hibernação",
             "No modo sequencial o emulador é fechado ao final de cada instância; "
-            "depois de todas, o bot espera estes minutos e recomeça. Use 0 para "
-            "desligar.",
-            wrap=460,
+            "depois de todas, o bot sorteia um tempo entre o mínimo e o máximo e "
+            "espera com os emuladores fechados. Use 0 para desligar.",
+            wrap=520,
         ).pack(fill="x", anchor="w")
 
-        hib_row = ctk.CTkFrame(hib_inner, fg_color="transparent")
-        hib_row.pack(fill="x", padx=4, pady=(8, 2))
+        row = ctk.CTkFrame(inner, fg_color="transparent")
+        row.pack(fill="x", padx=4, pady=(10, 2))
         ctk.CTkLabel(
-            hib_row,
-            text="Hibernar por",
+            row,
+            text="Hibernar entre",
             text_color=T.TEXT_SOFT,
             font=ctk.CTkFont(family=T.FONT_UI, size=13, weight="bold"),
         ).pack(side="left")
-        self.hibernate_minutes = ctk.StringVar(value="10")
+        self.hibernate_minutes = ctk.StringVar(value="5")
         self.hibernate_entry = ctk.CTkEntry(
-            hib_row,
+            row,
             textvariable=self.hibernate_minutes,
-            width=76,
+            width=72,
             height=32,
             justify="center",
             font=ctk.CTkFont(family=T.FONT_UI, size=14, weight="bold"),
         )
-        self.hibernate_entry.pack(side="left", padx=(10, 8))
-        ctk.CTkLabel(hib_row, text="minutos", text_color=T.MUTED).pack(side="left")
-        self.hibernate_entry.bind("<FocusOut>", self._on_hibernate_focus_out)
-        self.hibernate_entry.bind("<Return>", self._on_hibernate_focus_out)
+        self.hibernate_entry.pack(side="left", padx=(10, 6))
+        ctk.CTkLabel(row, text="e", text_color=T.MUTED).pack(side="left")
+        self.hibernate_max_minutes = ctk.StringVar(value="10")
+        self.hibernate_max_entry = ctk.CTkEntry(
+            row,
+            textvariable=self.hibernate_max_minutes,
+            width=72,
+            height=32,
+            justify="center",
+            font=ctk.CTkFont(family=T.FONT_UI, size=14, weight="bold"),
+        )
+        self.hibernate_max_entry.pack(side="left", padx=(6, 6))
+        ctk.CTkLabel(row, text="minutos", text_color=T.MUTED).pack(side="left")
+        for entry in (self.hibernate_entry, self.hibernate_max_entry):
+            entry.bind("<FocusOut>", self._on_hibernate_focus_out)
+            entry.bind("<Return>", self._on_hibernate_focus_out)
         self.hibernate_minutes.trace_add("write", self._on_hibernate_var_changed)
+        self.hibernate_max_minutes.trace_add("write", self._on_hibernate_var_changed)
+
         self.hibernate_hint = ctk.CTkLabel(
-            hib_inner,
+            inner,
             text="",
             text_color=T.MUTED,
             anchor="w",
             justify="left",
-            wraplength=465,
+            wraplength=520,
         )
-        self.hibernate_hint.pack(anchor="w", padx=4, pady=(6, 0))
+        self.hibernate_hint.pack(anchor="w", padx=4, pady=(8, 0))
+        self._refresh_hibernate_ui()
 
-        self._refresh_gather_panel()
+        cycle_card = C.card(wrap, fg_color=T.SURFACE_2, corner_radius=14)
+        cycle_card.pack(fill="x", padx=6, pady=(0, 6))
+        cyc = ctk.CTkFrame(cycle_card, fg_color="transparent")
+        cyc.pack(fill="x", padx=14, pady=10)
+        C.section_title(
+            cyc,
+            "Ordem do ciclo",
+            "Aliança → Coleta cidade → Treino → Hospital → Missões → VIP/Taverna "
+            "→ Construções → Pesquisa → Coleta (mapa).",
+            wrap=520,
+        ).pack(fill="x", anchor="w")
+        ctk.CTkLabel(
+            cyc,
+            text=(
+                "Verificação/captcha e pop-ups entram antes como segurança (e a "
+                "verificação é conferida de novo entre as fases). Hospital, Missões "
+                "e VIP/Taverna rodam na vista normal; Construções e Pesquisa usam "
+                "zoom e ficam juntos no fim da cidade. Escoteiros e Bárbaros vêm "
+                "antes da Coleta. No modo sequencial, ao terminar a coleta a "
+                "instância é fechada e o bot passa para a próxima; depois de todas, "
+                "cumpre a hibernação sorteada."
+            ),
+            text_color=T.MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=520,
+        ).pack(anchor="w", padx=4, pady=(8, 0))
 
     def _gather_queues_source(self) -> Any:
         inst = self.selected_instance()
@@ -1026,28 +1118,28 @@ class BotApp(ctk.CTk):
         )
 
     def _gather_queues_from_ui(self) -> list[dict[str, Any]]:
-        from src.vision.gather_ui import (
-            normalize_gather_queues,
-            queues_from_resource_selection,
-        )
+        from src.vision.gather_ui import normalize_gather_queues
 
         rows = getattr(self, "gather_rows", None) or []
         if not rows:
             return normalize_gather_queues(self._gather_queues_source())
-        selection: dict[str, dict[str, Any]] = {}
+        raw: list[dict[str, Any]] = []
         for row in rows:
-            res = row.get("resource_key")
-            if not res:
-                continue
+            res_var = row.get("resource_var")
+            label = str(res_var.get()) if res_var is not None else ""
+            res = self._gather_res_by_label.get(label, "food")
             try:
                 lvl = int(row["level"].get())
             except (TypeError, ValueError):
                 lvl = 1
-            selection[res] = {
-                "enabled": bool(row["enabled"].get()),
-                "level": max(1, min(12, lvl)),
-            }
-        return queues_from_resource_selection(selection)
+            raw.append(
+                {
+                    "enabled": bool(row["enabled"].get()),
+                    "resource": res,
+                    "level": max(1, min(12, lvl)),
+                }
+            )
+        return normalize_gather_queues(raw)
 
     def _on_gather_queue_changed(self) -> None:
         if getattr(self, "_suppress_gather_persist", False):
@@ -1101,18 +1193,25 @@ class BotApp(ctk.CTk):
         rows = getattr(self, "gather_rows", None)
         if not rows:
             return
-        from src.vision.gather_ui import normalize_gather_queues, resource_selection
+        from src.vision.gather_ui import GATHER_RESOURCE_LABELS, normalize_gather_queues
 
         self._reload_gather_queues_from_disk()
         queues = normalize_gather_queues(self._gather_queues_source())
-        selection = resource_selection(queues)
         self._suppress_gather_persist = True
         try:
-            for row in rows:
-                res = row.get("resource_key")
-                item = selection.get(res, {"enabled": False, "level": 1})
-                row["enabled"].set(bool(item.get("enabled")))
-                lvl = str(max(1, min(12, int(item.get("level", 1)))))
+            for i, row in enumerate(rows):
+                q = queues[i] if i < len(queues) else {
+                    "enabled": False,
+                    "resource": "food",
+                    "level": 1,
+                }
+                row["enabled"].set(bool(q.get("enabled")))
+                res_key = str(q.get("resource", "food"))
+                label = GATHER_RESOURCE_LABELS.get(res_key, res_key)
+                res_var = row.get("resource_var")
+                if res_var is not None:
+                    res_var.set(label)
+                lvl = str(max(1, min(12, int(q.get("level", 1)))))
                 row["level"].set(lvl)
                 try:
                     row["lvl_menu"].set(lvl)
@@ -1138,18 +1237,23 @@ class BotApp(ctk.CTk):
         if not active:
             lbl.configure(
                 text=(
-                    f"Farm: {name} — nenhum recurso marcado. "
-                    "Marque acima o que o bot deve coletar (ou a coleta não roda)."
+                    f"Farm: {name} — nenhuma fila marcada. "
+                    "Marque ao menos uma fila (cada fila = 1 marcha)."
                 ),
                 text_color=T.AMBER,
             )
             return
-        parts = [
-            f"{GATHER_RESOURCE_LABELS.get(q['resource'], q['resource'])} T{q['level']}"
-            for q in active
-        ]
+        parts: list[str] = []
+        for i, q in enumerate(queues, start=1):
+            if not q.get("enabled"):
+                continue
+            res = GATHER_RESOURCE_LABELS.get(q["resource"], q["resource"])
+            parts.append(f"Fila {i}: {res} T{q['level']}")
         lbl.configure(
-            text=f"Farm: {name} — coletando {len(active)} recurso(s): {', '.join(parts)}.",
+            text=(
+                f"Farm: {name} — {len(active)} fila(s) marcada(s): "
+                f"{', '.join(parts)}. Cada fila envia 1 marcha."
+            ),
             text_color=T.GREEN,
         )
 
@@ -1159,6 +1263,16 @@ class BotApp(ctk.CTk):
             value = float(self.config_data.get("gather_hibernate_minutes", 0) or 0)
         except (TypeError, ValueError):
             value = 0.0
+        return max(0.0, min(720.0, value))
+
+    def _saved_hibernate_max_minutes(self) -> float:
+        raw = self.config_data.get("gather_hibernate_max_minutes")
+        if raw is None:
+            return self._saved_hibernate_minutes()
+        try:
+            value = float(raw or 0)
+        except (TypeError, ValueError):
+            return self._saved_hibernate_minutes()
         return max(0.0, min(720.0, value))
 
     @staticmethod
@@ -1172,12 +1286,27 @@ class BotApp(ctk.CTk):
             return None
         return max(0.0, min(720.0, value))
 
-    def _hibernate_minutes_from_ui(self) -> float:
+    def _hibernate_range_from_ui(self) -> tuple[float, float] | None:
+        """(mínimo, máximo) lidos dos campos; None se algum estiver inválido."""
         var = getattr(self, "hibernate_minutes", None)
         if var is None:
-            return self._saved_hibernate_minutes()
-        parsed = self._parse_hibernate_text(var.get())
-        return self._saved_hibernate_minutes() if parsed is None else parsed
+            return None
+        low = self._parse_hibernate_text(var.get())
+        if low is None:
+            return None
+        max_var = getattr(self, "hibernate_max_minutes", None)
+        if max_var is None:
+            return (low, low)
+        high = self._parse_hibernate_text(max_var.get())
+        if high is None:
+            return None
+        if high < low:
+            low, high = high, low
+        return (low, high)
+
+    def _hibernate_minutes_from_ui(self) -> float:
+        parsed = self._hibernate_range_from_ui()
+        return parsed[0] if parsed is not None else self._saved_hibernate_minutes()
 
     @staticmethod
     def _format_hibernate(minutes: float) -> str:
@@ -1186,16 +1315,18 @@ class BotApp(ctk.CTk):
             return str(whole)
         return f"{minutes:g}".replace(".", ",")
 
-    def _apply_hibernate_minutes(self, value: float, *, save: bool) -> None:
+    def _apply_hibernate_range(self, low: float, high: float, *, save: bool) -> None:
         from src.config import save_config as _save
 
-        value = max(0.0, min(720.0, float(value)))
-        try:
-            old = float(self.config_data.get("gather_hibernate_minutes", 0) or 0)
-        except (TypeError, ValueError):
-            old = 0.0
-        self.config_data["gather_hibernate_minutes"] = value
-        if save and abs(old - value) > 1e-9:
+        low = max(0.0, min(720.0, float(low)))
+        high = max(0.0, min(720.0, float(high)))
+        if high < low:
+            low, high = high, low
+        old_low = self.config_data.get("gather_hibernate_minutes")
+        old_high = self.config_data.get("gather_hibernate_max_minutes")
+        self.config_data["gather_hibernate_minutes"] = low
+        self.config_data["gather_hibernate_max_minutes"] = high
+        if save and (old_low != low or old_high != high):
             _save(self.config_data)
         self._update_hibernate_hint()
 
@@ -1205,35 +1336,56 @@ class BotApp(ctk.CTk):
         var = getattr(self, "hibernate_minutes", None)
         if var is None:
             return
-        parsed = self._parse_hibernate_text(var.get())
+        parsed = self._hibernate_range_from_ui()
         if parsed is None:
             # Campo vazio ou texto inválido durante a digitação: só avisa.
             self._update_hibernate_hint(draft_invalid=True)
             return
-        self._apply_hibernate_minutes(parsed, save=True)
+        self._apply_hibernate_range(parsed[0], parsed[1], save=True)
 
     def _on_hibernate_focus_out(self, _event=None) -> None:
         var = getattr(self, "hibernate_minutes", None)
         if var is None:
             return
-        parsed = self._parse_hibernate_text(var.get())
+        max_var = getattr(self, "hibernate_max_minutes", None)
+        parsed = self._hibernate_range_from_ui()
         if parsed is None:
-            parsed = self._saved_hibernate_minutes()
+            low = self._parse_hibernate_text(var.get())
+            high = (
+                self._parse_hibernate_text(max_var.get())
+                if max_var is not None
+                else low
+            )
+            if low is None:
+                low = self._saved_hibernate_minutes()
+            if high is None:
+                high = self._saved_hibernate_max_minutes()
+            if high < low:
+                low, high = high, low
+            parsed = (low, high)
         self._suppress_hibernate_persist = True
         try:
-            var.set(self._format_hibernate(parsed))
+            var.set(self._format_hibernate(parsed[0]))
+            if max_var is not None:
+                max_var.set(self._format_hibernate(parsed[1]))
         finally:
             self._suppress_hibernate_persist = False
-        self._apply_hibernate_minutes(parsed, save=True)
+        self._apply_hibernate_range(parsed[0], parsed[1], save=True)
 
     def _refresh_hibernate_ui(self) -> None:
         var = getattr(self, "hibernate_minutes", None)
         if var is None:
             return
-        minutes = self._saved_hibernate_minutes()
+        low = self._saved_hibernate_minutes()
+        high = self._saved_hibernate_max_minutes()
+        if high < low:
+            low, high = high, low
         self._suppress_hibernate_persist = True
         try:
-            var.set(self._format_hibernate(minutes))
+            var.set(self._format_hibernate(low))
+            max_var = getattr(self, "hibernate_max_minutes", None)
+            if max_var is not None:
+                max_var.set(self._format_hibernate(high))
         finally:
             self._suppress_hibernate_persist = False
         self._update_hibernate_hint()
@@ -1246,13 +1398,21 @@ class BotApp(ctk.CTk):
             return
         if draft_invalid:
             lbl.configure(
-                text="Digite os minutos de hibernação (0 = desligado, máximo 720).",
+                text=(
+                    "Digite números (minutos, 0 a 720). Se o mínimo passar do "
+                    "máximo, o bot troca a ordem."
+                ),
                 text_color=T.AMBER,
             )
             return
-        minutes = self._hibernate_minutes_from_ui()
+        parsed = self._hibernate_range_from_ui()
+        if parsed is None:
+            low = self._saved_hibernate_minutes()
+            high = self._saved_hibernate_max_minutes()
+        else:
+            low, high = parsed
         seq = bool(self.config_data.get("sequential_instances", True))
-        if minutes <= 0:
+        if high <= 0:
             lbl.configure(
                 text=(
                     "Desligado — o bot repete as rodadas sem pausa entre elas."
@@ -1263,20 +1423,28 @@ class BotApp(ctk.CTk):
                 text_color=T.MUTED,
             )
             return
+        if high > low:
+            range_txt = (
+                f"um tempo aleatório entre {self._format_hibernate(low)} e "
+                f"{self._format_hibernate(high)} min"
+            )
+            chosen = (low + high) / 2.0
+        else:
+            range_txt = f"{self._format_hibernate(high)} min fixos"
+            chosen = high
         resume = _time.strftime(
-            "%H:%M", _time.localtime(_time.time() + minutes * 60.0)
+            "%H:%M", _time.localtime(_time.time() + chosen * 60.0)
         )
         if seq:
             text = (
-                f"Ligado — fecha os emuladores e espera "
-                f"{self._format_hibernate(minutes)} min entre rodadas."
+                f"Ligado — a cada rodada sorteia {range_txt}; depois de todas as "
+                "instâncias, fecha os emuladores e espera "
+                f"(ex.: retomaria às {resume})."
             )
         else:
             text = (
-                "Ligado — o bot hiberna por "
-                f"{self._format_hibernate(minutes)} min após coletar e, se a coleta "
-                "ainda estiver em andamento, espera e verifica de novo "
-                f"(retomaria às {resume})."
+                f"Ligado — a cada coleta sorteia {range_txt} de pausa "
+                f"(ex.: retomaria às {resume})."
             )
         lbl.configure(text=text, text_color=T.GREEN)
 
@@ -1914,6 +2082,7 @@ class BotApp(ctk.CTk):
         panel = getattr(self, "readiness_panel", None)
         if panel is None:
             return
+        self._update_cycle_order_hint()
         try:
             checks = self._current_readiness_checks()
         except Exception as exc:
@@ -1922,6 +2091,25 @@ class BotApp(ctk.CTk):
         self._last_checks = checks
         panel.update_checks(checks)
         self._update_next_step(checks)
+
+    def _update_cycle_order_hint(self) -> None:
+        """Mostra a ordem ativa (só módulos ligados) na Central."""
+        lbl = getattr(self, "order_hint", None)
+        if lbl is None:
+            return
+        try:
+            from src.engine.modules import MODULES
+            from src.engine.sequence import plan_line
+
+            module_vars = getattr(self, "module_vars", None) or {}
+            tasks = {
+                mod.task: bool(module_vars[mod.id].get())
+                for mod in MODULES
+                if mod.id in module_vars
+            }
+            lbl.configure(text=f"Ordem ativa: {plan_line(tasks)}")
+        except Exception:
+            pass
 
     def _update_next_step(self, checks) -> None:
         """Atualiza a linha 'Próximo passo' do hero de controle."""
@@ -2071,10 +2259,15 @@ class BotApp(ctk.CTk):
         if selected and hasattr(self, "gather_rows"):
             self._persist_gather_queues()
         if hasattr(self, "hibernate_minutes"):
-            parsed = self._parse_hibernate_text(self.hibernate_minutes.get())
-            if parsed is None:
-                parsed = self._saved_hibernate_minutes()
-            self._apply_hibernate_minutes(parsed, save=False)
+            parsed_range = self._hibernate_range_from_ui()
+            if parsed_range is None:
+                parsed_range = (
+                    self._saved_hibernate_minutes(),
+                    self._saved_hibernate_max_minutes(),
+                )
+            self._apply_hibernate_range(
+                parsed_range[0], parsed_range[1], save=False
+            )
         self._persist_module_flags()
         self._persist_train_tiers()
         save_config(self.config_data)
@@ -2574,20 +2767,72 @@ class BotApp(ctk.CTk):
         if run_flags.get("upgrade") and "city_hall" not in points:
             logs.append("Construções ativas, mas a Prefeitura não está marcada — aba Construções.")
             run_flags["upgrade"] = False
+        if run_flags.get("upgrade"):
+            from src.planner.city_hall import rush_chain
+
+            try:
+                ch = int(char.get("city_hall", bucket.get("city_hall", 1)) or 1)
+            except (TypeError, ValueError):
+                ch = 0
+            if ch < 1 or ch > 25 or not rush_chain(ch):
+                logs.append(
+                    "Construções ativas, mas o nível da Prefeitura "
+                    f"({ch}) não tem alvo no planner — ajuste o nível na aba "
+                    "Construções (1–25)."
+                )
+                run_flags["upgrade"] = False
+            try:
+                from src.vision.ocr_buttons import ocr_available
+
+                if not ocr_available():
+                    logs.append(
+                        "Construções ativas, mas o OCR (Tesseract) não está "
+                        "disponível — o MVP não clica sem OCR."
+                    )
+                    run_flags["upgrade"] = False
+            except Exception:
+                pass
         if run_flags.get("research") and not matcher.has_template("research"):
             logs.append("Pesquisa ativa, mas falta o template research (capture o botão PESQUISAR).")
             run_flags["research"] = False
         if run_flags.get("scout") and not any(
-            matcher.has_template(n) for n in ("scout", "explore", "village", "cave")
+            matcher.has_template(n) for n in ("scout", "explore")
         ):
             logs.append("Escoteiros ativos, mas falta o template scout/explore.")
             run_flags["scout"] = False
+        if run_flags.get("heal") and not (
+            _point_ok(points.get("hospital"))
+            or any(matcher.has_template(n) for n in ("heal", "hospital_wounded"))
+        ):
+            logs.append(
+                "Hospital ativo, mas o Hospital não está marcado (aba Construções) "
+                "nem há template heal/hospital_wounded."
+            )
+            run_flags["heal"] = False
 
         run_flags = {name: on for name, on in run_flags.items() if on}
         if run_flags.get("train"):
             logs.append(f"Treino: {train_marked} campo(s) marcado(s).")
         if run_flags.get("gather"):
-            logs.append(f"Coleta: {len(queues)} fila(s) ativa(s).")
+            from src.vision.gather_ui import GATHER_RESOURCE_LABELS
+
+            parts = ", ".join(
+                f"Fila {i}: "
+                f"{GATHER_RESOURCE_LABELS.get(str(q.get('resource')), q.get('resource'))}"
+                f" nv.{q.get('level', 1)}"
+                for i, q in enumerate(queues, start=1)
+            )
+            logs.append(f"Coleta: {len(queues)} fila(s) ativa(s) ({parts}).")
+            if len(queues) < 3:
+                # Ajuda a perceber que as filas são POR FARM e por fila: cada
+                # fila marcada envia 1 marcha (pode repetir o recurso).
+                logs.append(
+                    f"Coleta: só {len(queues)} fila(s) marcada(s) nesta farm — "
+                    "cada fila marcada envia 1 marcha (pode repetir o mesmo "
+                    "recurso). Se a conta tem mais vagas de marcha (ex.: 3), "
+                    "marque mais filas na aba Coletas com esta farm selecionada "
+                    "no topo."
+                )
         return run_flags, logs
 
     def start_bot(self) -> None:

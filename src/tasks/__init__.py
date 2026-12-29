@@ -11,19 +11,24 @@ from src.tasks.train import TrainTask
 from src.tasks.upgrade import UpgradeTask
 from src.tasks.vip_tavern import VipTavernTask
 
-# Ordem = prioridade (captcha/popups primeiro; mapa por último).
+# Ordem do ciclo (fonte única: src/engine/sequence.py):
+# captcha/popups (segurança) → ajuda → coleta cidade → treino → demais módulos
+# (hospital, missões, VIP/taverna e, por último, os que usam zoom: construções
+# e pesquisa) → mapa (escoteiros → bárbaros) → coleta.
+# A coleta é o último módulo: no modo sequencial, ao terminá-la a instância é
+# finalizada e o bot passa para a próxima.
 TASKS = [
     CaptchaWatchTask(),
     PopupTask(),
-    HealTask(),
+    AllianceTask(),
     CityCollectTask(),
-    UpgradeTask(),
-    ResearchTask(),
     TrainTask(),
+    HealTask(),
     QuestsTask(),
     VipTavernTask(),
-    AllianceTask(),
+    UpgradeTask(),
+    ResearchTask(),
     ScoutTask(),
-    GatherTask(),
     BarbariansTask(),
+    GatherTask(),
 ]

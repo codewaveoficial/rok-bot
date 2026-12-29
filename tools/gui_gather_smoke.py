@@ -1,7 +1,8 @@
-"""Smoke test da aba Coletas: recursos, níveis e hibernação.
+"""Smoke test da aba Coletas (5 filas com recurso+nível) e da aba Hibernação.
 
-Usa uma CÓPIA temporária do config.json (nunca altera o config real) e tira
-um print da aba em captures/gui_coletas.png.
+Usa uma CÓPIA temporária do config.json (nunca altera o config real).
+As capturas das abas (em estado estável) são geradas por
+``tools/gui_bot_screenshots.py``.
 
 Uso: python tools/gui_gather_smoke.py
 """
@@ -16,10 +17,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-
-from PIL import ImageGrab  # noqa: E402
-
-from gui_capture import capture_window  # noqa: E402
 
 # Isola a config ANTES de importar a GUI: load_config/save_config usam
 # src.config.CONFIG_PATH em tempo de execução.
@@ -54,25 +51,6 @@ def _char(cfg: dict) -> dict:
     return cfg["instances"]["leidian0"]["characters"][0]
 
 
-def _snap(name: str) -> None:
-    try:
-        app.update_idletasks()
-        shot = None
-        try:
-            shot = capture_window(app)  # funciona mesmo coberta pelos emuladores
-        except Exception:
-            shot = None
-        if shot is None:
-            x, y = app.winfo_rootx(), app.winfo_rooty()
-            w, h = app.winfo_width(), app.winfo_height()
-            shot = ImageGrab.grab(bbox=(x, y, x + w, y + h))
-        out = ROOT / "captures" / name
-        shot.save(out)
-        checks.append(f"screenshot {out} {shot.size}")
-    except Exception as exc:
-        checks.append(f"screenshot falhou: {exc}")
-
-
 def _check(cond: bool, msg: str) -> None:
     if cond:
         checks.append(f"OK  {msg}")
@@ -83,124 +61,191 @@ def _check(cond: bool, msg: str) -> None:
 def _exercise() -> None:
     print("EXERCISE START", flush=True)
     try:
+        from src.vision.gather_ui import GATHER_RESOURCE_LABELS, normalize_gather_queues
+
+        labels_by_key = dict(GATHER_RESOURCE_LABELS)
+        # As abas Coletas/Hibernação só aparecem no passo Bot; sem isso o
+        # PrintWindow salvava a tela de Instâncias.
+        app._show_wizard_step(2)
+        app.update_idletasks()
         app.bot_tabs.set("Coletas")
         app.update_idletasks()
 
         rows = app.gather_rows
-        _check(len(rows) == 4, f"4 recursos na aba (achei {len(rows)})")
-        keys = [r["resource_key"] for r in rows]
-        _check(keys == ["food", "wood", "stone", "gold"], f"ordem dos recursos {keys}")
-
-        # Estado inicial vem do config (cópia): o teste não assume quais
-        # recursos estão marcados nem o valor da hibernação.
-        from src.vision.gather_ui import resource_selection
-
-        initial = resource_selection(_char(_cfg())["gather_queues"])
-        initial_hib = float(_cfg().get("gather_hibernate_minutes", 10.0) or 0.0)
-        initial_hib_text = app._format_hibernate(initial_hib)
-        by_key = {r["resource_key"]: r for r in rows}
-        for key in ("food", "wood", "stone", "gold"):
-            exp = initial[key]
-            _check(
-                bool(by_key[key]["enabled"].get()) == bool(exp["enabled"]),
-                f"{key}: marcado inicial = {exp['enabled']} (config)",
-            )
-            _check(
-                by_key[key]["level"].get() == str(exp["level"]),
-                f"{key}: nível inicial = {exp['level']} (config)",
-            )
+        _check(len(rows) == 5, f"5 filas na aba (achei {len(rows)})")
         _check(
-            app.hibernate_minutes.get() == initial_hib_text,
-            f"hibernação inicial={initial_hib_text} (achei {app.hibernate_minutes.get()!r})",
-        )
-        _check(
-            ("Ligado" if initial_hib > 0 else "Desligado")
-            in app.hibernate_hint.cget("text"),
-            "dica inicial coerente com a config",
+            all("resource_var" in r and "resource_menu" in r for r in rows),
+            "cada fila tem seletor de recurso",
         )
 
-        # Marca Comida nível 5 (simula o usuário) e persiste; Madeira não muda.
-        by_key["food"]["enabled"].set(True)
-        by_key["food"]["level"].set("5")
+        # Estado inicial vem do config (cópia): 5 filas na ordem.
+        initial = normalize_gather_queues(_char(_cfg())["gather_queues"])
+        for i, q in enumerate(initial):
+            label = labels_by_key.get(q["resource"], q["resource"])
+            _check(
+                bool(rows[i]["enabled"].get()) == bool(q["enabled"]),
+                f"Fila {i + 1}: marcada inicial = {q['enabled']} (config)",
+            )
+            _check(
+                rows[i]["resource_var"].get() == label,
+                f"Fila {i + 1}: recurso inicial = {label}",
+            )
+            _check(
+                rows[i]["level"].get() == str(q["level"]),
+                f"Fila {i + 1}: nível inicial = {q['level']} (config)",
+            )
+
+        # Edita a Fila 1: Comida T5; as demais preservadas.
+        rows[0]["enabled"].set(True)
+        rows[0]["resource_var"].set("Comida")
+        rows[0]["level"].set("5")
         app._on_gather_queue_changed()
-        cfg = _cfg()
-        q = _char(cfg)["gather_queues"]
-        qmap = {x["resource"]: x for x in q[:4]}
+        q = _char(_cfg())["gather_queues"]
         _check(
-            bool(qmap["food"]["enabled"]) and qmap["food"]["level"] == 5,
-            f"config salva Comida T5: {qmap['food']}",
+            q[0]["enabled"] and q[0]["resource"] == "food" and q[0]["level"] == 5,
+            f"config salva Fila 1 = Comida T5: {q[0]}",
         )
-        w0 = initial["wood"]
-        _check(
-            qmap["wood"]["enabled"] == bool(w0["enabled"])
-            and qmap["wood"]["level"] == int(w0["level"]),
-            f"Madeira preservada ao editar Comida: {qmap['wood']}",
-        )
-        _check("Comida T5" in app.gather_status.cget("text"), "status lista Comida T5")
-        if w0["enabled"]:
+        for i in range(1, 5):
             _check(
-                f"Madeira T{w0['level']}" in app.gather_status.cget("text"),
-                f"status lista Madeira T{w0['level']}",
+                q[i]["enabled"] == bool(initial[i]["enabled"])
+                and q[i]["resource"] == initial[i]["resource"]
+                and q[i]["level"] == initial[i]["level"],
+                f"Fila {i + 1} preservada ao editar a Fila 1",
             )
+        _check("Fila 1: Comida T5" in app.gather_status.cget("text"), "status lista Fila 1: Comida T5")
 
-        # Hibernação: digita 3 (trace salva), inválido reverte, 0 desliga,
-        # depois restaura o valor inicial da cópia.
-        app.hibernate_minutes.set("3")
-        _check(_cfg().get("gather_hibernate_minutes") == 3.0, "hibernação 3 min salva")
-        app.hibernate_minutes.set("abc")
-        app._on_hibernate_focus_out()
-        _check(app.hibernate_minutes.get() == "3", "valor inválido reverte para 3")
-        _check(_cfg().get("gather_hibernate_minutes") == 3.0, "config segue 3 após inválido")
-        app.hibernate_minutes.set("0")
-        _check(_cfg().get("gather_hibernate_minutes") == 0.0, "hibernação 0 (desligada) salva")
-        _check("Desligado" in app.hibernate_hint.cget("text"), "dica mostra Desligado")
-        app.hibernate_minutes.set(initial_hib_text)
-        app._on_hibernate_focus_out()
+        # Pode repetir o mesmo recurso: 3 filas de Madeira T2.
+        for i in range(3):
+            rows[i]["enabled"].set(True)
+            rows[i]["resource_var"].set("Madeira")
+            rows[i]["level"].set("2")
+        app._on_gather_queue_changed()
+        q = _char(_cfg())["gather_queues"]
         _check(
-            _cfg().get("gather_hibernate_minutes") == initial_hib,
-            f"hibernação {initial_hib_text} restaurada",
+            [(x["resource"], x["level"], x["enabled"]) for x in q[:3]]
+            == [("wood", 2, True), ("wood", 2, True), ("wood", 2, True)],
+            f"3 filas de Madeira T2 salvas: {q[:3]}",
+        )
+        status = app.gather_status.cget("text")
+        _check(
+            all(f"Fila {i}: Madeira T2" in status for i in (1, 2, 3)),
+            f"status mostra as 3 filas de Madeira: {status[:90]}",
+        )
+
+        # Recurso diferente por fila: Fila 4 = Ouro T3, Fila 5 = Pedra T1.
+        rows[3]["enabled"].set(True)
+        rows[3]["resource_var"].set("Ouro")
+        rows[3]["level"].set("3")
+        rows[4]["enabled"].set(True)
+        rows[4]["resource_var"].set("Pedra")
+        rows[4]["level"].set("1")
+        app._on_gather_queue_changed()
+        q = _char(_cfg())["gather_queues"]
+        _check(
+            q[3]["resource"] == "gold" and q[3]["level"] == 3 and q[3]["enabled"],
+            f"Fila 4 = Ouro T3: {q[3]}",
         )
         _check(
-            ("Ligado" if initial_hib > 0 else "Desligado")
-            in app.hibernate_hint.cget("text"),
-            "dica voltou ao estado inicial",
+            q[4]["resource"] == "stone" and q[4]["level"] == 1 and q[4]["enabled"],
+            f"Fila 5 = Pedra T1: {q[4]}",
         )
 
         # Desmarca tudo: status avisa e o worker não recebe fila ativa.
         for r in rows:
             r["enabled"].set(False)
         app._on_gather_queue_changed()
-        _check("nenhum recurso marcado" in app.gather_status.cget("text"), "aviso sem recurso")
+        _check("nenhuma fila marcada" in app.gather_status.cget("text"), "aviso sem fila")
         _check(all(not x["enabled"] for x in _char(_cfg())["gather_queues"]), "config sem fila ativa")
 
-        # Volta ao estado original da cópia e testa refresh.
-        for key, exp in initial.items():
-            by_key[key]["enabled"].set(bool(exp["enabled"]))
-            by_key[key]["level"].set(str(exp["level"]))
+        # Volta ao estado original e testa refresh.
+        for i, q0 in enumerate(initial):
+            rows[i]["enabled"].set(bool(q0["enabled"]))
+            rows[i]["resource_var"].set(labels_by_key.get(q0["resource"], q0["resource"]))
+            rows[i]["level"].set(str(q0["level"]))
         app._on_gather_queue_changed()
         app._refresh_gather_panel()
-        for key in ("food", "wood", "stone", "gold"):
-            exp = initial[key]
+        q = _char(_cfg())["gather_queues"]
+        for i, q0 in enumerate(initial):
             _check(
-                bool(by_key[key]["enabled"].get()) == bool(exp["enabled"]),
-                f"refresh mantém {key} marcado={exp['enabled']}",
+                (bool(q[i]["enabled"]), q[i]["resource"], q[i]["level"])
+                == (bool(q0["enabled"]), q0["resource"], q0["level"]),
+                f"refresh mantém Fila {i + 1}",
             )
-            _check(
-                by_key[key]["level"].get() == str(exp["level"]),
-                f"refresh mantém {key} nível={exp['level']}",
-            )
+        # ------------------------------------------------ Hibernação (mín–máx)
+        app.bot_tabs.set("Hibernação")
+        app.update_idletasks()
+        initial_lo = app._saved_hibernate_minutes()
+        initial_hi = app._saved_hibernate_max_minutes()
         _check(
-            app.hibernate_minutes.get() == initial_hib_text,
-            f"refresh mantém hibernação {initial_hib_text}",
+            app.hibernate_minutes.get() == app._format_hibernate(initial_lo),
+            f"hibernação mín inicial={app._format_hibernate(initial_lo)}",
+        )
+        _check(
+            app.hibernate_max_minutes.get() == app._format_hibernate(initial_hi),
+            f"hibernação máx inicial={app._format_hibernate(initial_hi)}",
+        )
+        _check(
+            ("Ligado" if initial_hi > 0 else "Desligado") in app.hibernate_hint.cget("text"),
+            "dica inicial coerente com a config",
         )
 
-        # Troca de instância só para checar que o painel se atualiza.
-        app._refresh_gather_panel()
-        _check(len(app.gather_rows) == 4, "painel continua com 4 recursos")
+        # Faixa 5–10: salva e a dica mostra sorteio.
+        app.hibernate_minutes.set("5")
+        app.hibernate_max_minutes.set("10")
+        app._on_hibernate_focus_out()
+        cfg = _cfg()
+        _check(
+            cfg.get("gather_hibernate_minutes") == 5.0
+            and cfg.get("gather_hibernate_max_minutes") == 10.0,
+            "faixa 5–10 min salva na cópia",
+        )
+        _check(
+            "aleatório entre 5 e 10" in app.hibernate_hint.cget("text"),
+            "dica mostra sorteio entre 5 e 10",
+        )
 
-        # Captura depois que o Tk pintar a aba (ImageGrab imediato pega tela
-        # ainda sem texto). O screenshot definitivo sai em gui_bot_screenshots.py.
-        app.after(700, lambda: _snap("gui_coletas.png"))
+        # Invertido (10–5) → normaliza para 5–10.
+        app.hibernate_minutes.set("10")
+        app.hibernate_max_minutes.set("5")
+        app._on_hibernate_focus_out()
+        _check(
+            app.hibernate_minutes.get() == "5" and app.hibernate_max_minutes.get() == "10",
+            "faixa invertida normalizada para 5–10",
+        )
+
+        # Inválido reverte para o salvo (5/10).
+        app.hibernate_minutes.set("abc")
+        app._on_hibernate_focus_out()
+        _check(app.hibernate_minutes.get() == "5", "valor inválido reverte para 5")
+        _check(
+            _cfg().get("gather_hibernate_minutes") == 5.0
+            and _cfg().get("gather_hibernate_max_minutes") == 10.0,
+            "config segue 5–10 após inválido",
+        )
+
+        # 0–0 desliga.
+        app.hibernate_minutes.set("0")
+        app.hibernate_max_minutes.set("0")
+        app._on_hibernate_focus_out()
+        _check(
+            _cfg().get("gather_hibernate_minutes") == 0.0
+            and _cfg().get("gather_hibernate_max_minutes") == 0.0,
+            "hibernação 0–0 (desligada) salva",
+        )
+        _check("Desligado" in app.hibernate_hint.cget("text"), "dica mostra Desligado")
+
+        # Restaura a faixa inicial e testa refresh.
+        app.hibernate_minutes.set(app._format_hibernate(initial_lo))
+        app.hibernate_max_minutes.set(app._format_hibernate(initial_hi))
+        app._on_hibernate_focus_out()
+        app._refresh_gather_panel()
+        _check(
+            app.hibernate_minutes.get() == app._format_hibernate(initial_lo)
+            and app.hibernate_max_minutes.get() == app._format_hibernate(initial_hi),
+            "refresh mantém a faixa inicial",
+        )
+        _check(len(app.gather_rows) == 5, "painel continua com 5 filas")
+
     except BaseException:
         errors.append(traceback.format_exc())
         print("EXERCISE FAILED", flush=True)
@@ -219,7 +264,7 @@ def _finish() -> None:
 
 
 app.after(1500, _exercise)
-app.after(6000, _finish)
+app.after(7000, _finish)
 app.mainloop()
 print("GUI GATHER SMOKE OK" if not errors else "GUI GATHER SMOKE WITH ERRORS")
 raise SystemExit(0 if not errors else 1)

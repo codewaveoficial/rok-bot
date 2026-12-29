@@ -29,6 +29,12 @@ class CaptchaWatchTask(BaseTask):
             + (f" ({detail})" if detail else "")
             + ". Bot pausado nesta instancia - resolva manualmente."
         )
+        # Salva o frame real da verificação: serve para extrair um template
+        # depois (captcha/verify) e para diagnosticar falso positivo do OCR.
+        try:
+            ctx.save_debug_frame(screenshot, "verificacao")
+        except Exception:
+            pass
         raise CaptchaError("captcha")
 
 
@@ -41,6 +47,22 @@ class PopupTask(BaseTask):
     def can_run(self, screenshot: np.ndarray, ctx: TaskContext) -> bool:
         if ctx.is_loading_screen(screenshot):
             return False
+        # Tela de login não é popup: fechar com back/X ali poderia sair do
+        # jogo. O worker já intercepta o login antes das tasks, mas a guarda
+        # aqui cobre chamadas diretas/outros fluxos.
+        try:
+            from src.vision.screens import find_login_start
+
+            if (
+                find_login_start(
+                    screenshot,
+                    game_language=str(ctx.config.get("game_language", "pt")),
+                )
+                is not None
+            ):
+                return False
+        except Exception:
+            pass
         if ctx.is_exit_dialog(screenshot):
             return True
         if ctx._looks_like_overlay(screenshot):
@@ -72,7 +94,7 @@ class PopupTask(BaseTask):
         if ctx._looks_like_modal(after):
             ctx.log("Popup continua aberto após back — frame salvo em logs/.")
             ctx.save_debug_frame(after, "popup_persistiu")
-            return True
+            return False
         return acted
 
     def run(self, screenshot: np.ndarray, ctx: TaskContext) -> bool:
@@ -153,7 +175,7 @@ class PopupTask(BaseTask):
         if ctx._looks_like_modal(after):
             ctx.log("Popup continua aberto após tentar fechar — frame salvo em logs/.")
             ctx.save_debug_frame(after, "popup_persistiu")
-            return True
+            return False
         if acted:
             return True
         diff = float(np.mean(np.abs(after.astype(np.int16) - before.astype(np.int16))))

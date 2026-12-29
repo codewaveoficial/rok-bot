@@ -50,6 +50,15 @@ class TaskContext:
     _zoom_applied: bool = False
     _verification: VerificationDetector | None = None
     _debug_last: dict[str, float] = field(default_factory=dict)
+    # Guarda de captcha: se detectado, nenhum toque novo é enviado e o worker
+    # pausa mesmo que uma tarefa "engula" a exceção. O intervalo evita OCR a
+    # cada toque (templates são rápidos; OCR de fallback custa ~0,5 s).
+    captcha_detected: bool = False
+    _captcha_guard_at: float = 0.0
+    _CAPTCHA_GUARD_INTERVAL_S = 2.0
+    # Setado por tasks que recentralizam a cidade (ex.: Construções via
+    # mapa→cidade): o worker sabe que o zoom da cidade precisa ser reaplicado.
+    zoom_lost: bool = False
     # Espera pela HUD real do mapa após o clique no botão do mapa (boot a
     # frio pode levar ~1 min); ver go_map/_wait_map_hud.
     _MAP_HUD_TIMEOUT_S = 90.0
@@ -84,6 +93,54 @@ class TaskContext:
         else:
             time.sleep(seconds)
 
+    def ensure_not_verification(
+        self,
+        screenshot: np.ndarray | None = None,
+        *,
+        force: bool = False,
+    ) -> None:
+        """Bloqueia o toque se houver verificação/captcha na tela.
+
+        Chamado pelo ``tap_xy`` (com intervalo para não rodar OCR a cada
+        toque) e disponível para loops de múltiplos toques. Levanta
+        ``CaptchaError`` e marca ``captcha_detected`` — o worker pausa mesmo
+        que a tarefa capture a exceção.
+        """
+        from src.tasks.popups import CaptchaError
+
+        if self.captcha_detected:
+            raise CaptchaError("captcha")
+        shot = screenshot if screenshot is not None else self.shot()
+        if shot is None:
+            return
+        interval = self._CAPTCHA_GUARD_INTERVAL_S
+        try:
+            interval = float(
+                self.config.get("captcha_tap_guard_interval_s", interval)
+            )
+        except (TypeError, ValueError):
+            pass
+        now = time.monotonic()
+        if not force and interval > 0 and (now - self._captcha_guard_at) < interval:
+            return
+        self._captcha_guard_at = now
+        try:
+            hit, detail = self.is_verification(shot)
+        except Exception:
+            return
+        if hit:
+            self.captcha_detected = True
+            self.log(
+                "Verificacao detectada"
+                + (f" ({detail})" if detail else "")
+                + " — toque bloqueado; bot pausado nesta instância."
+            )
+            try:
+                self.save_debug_frame(shot, "verificacao")
+            except Exception:
+                pass
+            raise CaptchaError("captcha")
+
     def aborted(self) -> bool:
         return bool(self.stop_event and self.stop_event.is_set())
 
@@ -108,6 +165,9 @@ class TaskContext:
     ) -> bool:
         # Screenshot fresco: ADB tap e mapeamento Win32 usam o mesmo frame
         self.shot(refresh=True)
+        # Se a verificação aparecer no meio de uma tarefa (ex.: durante os
+        # 12 toques de nível), não envia o toque para cima do desafio.
+        self.ensure_not_verification(self.last_screenshot)
         w, h = self.size()
         if not ignore_hud_guard:
             blocked = self._hud_tap_blocked(x, y, w, h)
@@ -1217,6 +1277,67 @@ class TaskContext:
         self.log("Falha: continua fora da cidade após cliques no castelo.")
         return False
 
+    def _close_unknown_overlay(self) -> bool:
+        """Fecha painel/overlay que cobre a cidade quando a visão fica indefinida.
+
+        Caso real (leidian1, 18:32): o painel "Tropas" abriu, o detector de
+        cabeçalho falhou e o bot deixou o painel aberto; a visão virou
+        "unknown" e Coleta cidade/Aliança não rodaram. Aqui, se a visão não é
+        cidade nem mapa e o widget de marchas não está visível, um back fecha
+        o painel — sem clicar no topo/eventos.
+        """
+        from src.vision.gather_ui import find_march_queue_toggle, troops_panel_open
+        from src.vision.screens import find_login_start
+
+        shot = self.shot(refresh=True)
+        try:
+            if self.is_loading_screen(shot) or self.is_exit_dialog(shot):
+                return False
+        except Exception:
+            # Sem matcher/OCR (testes ou ambiente quebrado): não mexe.
+            return False
+        try:
+            if self.is_verification(shot)[0]:
+                return False
+        except Exception:
+            pass
+        try:
+            if (
+                find_login_start(
+                    shot, game_language=str(self.config.get("game_language", "pt"))
+                )
+                is not None
+            ):
+                return False
+        except Exception:
+            pass
+        if troops_panel_open(shot):
+            panelish = True
+        else:
+            try:
+                vision = self._view_kind_vision(shot)
+            except Exception:
+                return False
+            if vision in ("city", "map"):
+                return False
+            if find_march_queue_toggle(shot) is not None:
+                return False
+            # Visão indefinida + widget de marchas ausente = painel/overlay.
+            panelish = True
+        if not panelish:
+            return False
+        try:
+            self.device.back()
+        except Exception:
+            return False
+        self.wait(0.55)
+        self.last_screenshot = None
+        shot = self.shot(refresh=True)
+        try:
+            return self._view_kind_vision(shot) in ("city", "map")
+        except Exception:
+            return False
+
     def prepare_city_view(self, *, zoom: bool | None = None) -> bool:
         # Sempre garante a vista da CIDADE. O antigo atalho "gather_only"
         # (gather ligado + upgrade desligado) pulava o go_city e fazia o
@@ -1225,6 +1346,8 @@ class TaskContext:
         if self.is_loading_screen(shot):
             self.log("Carregando — prepare_city_view adiado.")
             return False
+        if self._close_unknown_overlay():
+            shot = self.shot(refresh=True)
         if self.has_blocking_overlay(shot):
             self.clear_ui(rounds=2)
         if self.is_in_city():
@@ -1254,6 +1377,8 @@ class TaskContext:
         if self.is_loading_screen(shot):
             self.log("Carregando — marcação adiada.")
             return False
+        if self._close_unknown_overlay():
+            shot = self.shot(refresh=True)
         if self.has_blocking_overlay(shot):
             self.log("Overlay detectado — fechando com cuidado...")
             self.clear_ui(rounds=2)

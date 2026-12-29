@@ -25,6 +25,7 @@ TABS = [
     ("Treino", "gui_tab_treino.png"),
     ("Construções", "gui_tab_construcoes.png"),
     ("Coletas", "gui_coletas.png"),
+    ("Hibernação", "gui_tab_hibernacao.png"),
     ("Configuração", "gui_tab_config.png"),
 ]
 

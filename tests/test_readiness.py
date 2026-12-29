@@ -26,7 +26,10 @@ def test_no_instance_is_error():
 
 
 def test_train_ok_with_marks():
-    points = {name: (10, 10) for name in ("barracks", "archery", "stable", "siege")}
+    points = {
+        name: (10, 10)
+        for name in ("barracks", "archery_range", "stable", "siege_workshop")
+    }
     checks = evaluate_readiness(
         _tasks(train=True), building_points=points, tiers_calibrated=True
     )
@@ -42,6 +45,15 @@ def test_train_error_without_marks_or_templates():
     by_id = {c.id: c for c in checks}
     assert by_id["train"].status == ERR
     assert by_id["train_tiers"].status == WARN
+
+
+def test_train_templates_alone_do_not_replace_marked_fields():
+    """can_run exige ao menos 1 campo marcado; template existir não basta."""
+    checks = evaluate_readiness(
+        _tasks(train=True), has_template=lambda _n: True, building_points={}
+    )
+    by_id = {c.id: c for c in checks}
+    assert by_id["train"].status == ERR
 
 
 def test_gather_needs_queue():
@@ -63,6 +75,58 @@ def test_research_and_scout_need_templates():
         _tasks(scout=True), has_template=lambda n: n in {"explore"}
     )
     assert {c.id: c for c in scout}["scout"].status == OK
+
+
+def test_heal_needs_hospital_point_or_template():
+    sem = evaluate_readiness(_tasks(heal=True), building_points={})
+    assert {c.id: c for c in sem}["heal"].status == ERR
+    com_ponto = evaluate_readiness(
+        _tasks(heal=True), building_points={"hospital": (20, 20)}
+    )
+    assert {c.id: c for c in com_ponto}["heal"].status == OK
+    com_tpl = evaluate_readiness(
+        _tasks(heal=True), has_template=lambda n: n == "heal"
+    )
+    assert {c.id: c for c in com_tpl}["heal"].status == OK
+
+
+def test_quests_and_vip_are_warnings_without_templates():
+    checks = evaluate_readiness(
+        _tasks(quests=True, vip_tavern=True), has_template=lambda _n: False
+    )
+    by_id = {c.id: c for c in checks}
+    assert by_id["quests"].status == WARN
+    assert by_id["vip_tavern"].status == WARN
+    ok = evaluate_readiness(
+        _tasks(quests=True, vip_tavern=True),
+        has_template=lambda n: n in {"quest", "vip_chest"},
+    )
+    by_id_ok = {c.id: c for c in ok}
+    assert by_id_ok["quests"].status == OK
+    assert by_id_ok["vip_tavern"].status == OK
+
+
+def test_remaining_ready_modules_are_covered():
+    """Aliança, Coleta cidade e Bárbaros entram no painel (OK)."""
+    checks = evaluate_readiness(
+        _tasks(alliance=True, city_collect=True, barbarians=True)
+    )
+    by_id = {c.id: c for c in checks}
+    assert by_id["alliance"].status == OK
+    assert by_id["city_collect"].status == OK
+    assert by_id["barbarians"].status == OK
+
+
+def test_partial_modules_show_warning_in_readiness():
+    checks = evaluate_readiness(
+        _tasks(upgrade=True, research=True),
+        building_points={"city_hall": (10, 10)},
+        has_template=lambda n: n == "research",
+    )
+    by_id = {c.id: c for c in checks}
+    assert by_id["upgrade"].status == OK
+    assert by_id["upgrade_partial"].status == WARN
+    assert by_id["research_partial"].status == WARN
 
 
 def test_summary_and_log_lines():

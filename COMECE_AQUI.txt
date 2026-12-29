@@ -24,9 +24,12 @@ Primeiros passos
 3. Em "Bot", escolha a FARM no menu do topo.
 4. Aba Treino: marque os 4 predios de treino e um lugar vazio da cidade.
 5. Aba Construcoes: marque a Prefeitura (e Academia/Hospital/Taverna se for usar).
-6. Aba Coletas: marque Comida/Madeira/Pedra/Ouro, o nivel de cada um e os
-   minutos de hibernacao (0 = sem pausa).
-7. Aba Central: marque os modulos desejados (o "Coleta cidade" ja vem ligado:
+6. Aba Coletas: sao 5 filas; em cada uma marque a fila, escolha o recurso
+   (Comida/Madeira/Pedra/Ouro) e o nivel. Pode repetir o mesmo recurso
+   (ex.: 3x Madeira) - cada fila marcada envia 1 marcha.
+7. Aba Hibernacao: escolha a faixa minima e maxima em minutos (padrao 5 a 10).
+   A cada rodada o bot sorteia um tempo dentro da faixa (0 = sem pausa).
+8. Aba Central: marque os modulos desejados (o "Coleta cidade" ja vem ligado:
    ele toca nas bolhas de comida/madeira/pedra/ouro da cidade) e clique
    "Iniciar todas" (ou "So esta" para rodar apenas a farm selecionada).
 
@@ -35,10 +38,14 @@ Como o bot trabalha com varias farms (modo sequencial)
 Por padrao o bot processa UMA instancia por vez:
 1. abre o LDPlayer da primeira farm (se estiver fechado);
 2. abre o Rise of Kingdoms e, se aparecer "Toque para Iniciar", toca para entrar;
-3. roda uma rodada (pop-ups, treino, coleta...);
+3. roda um ciclo na ordem: seguranca (captcha/pop-ups) -> ajuda da alianca ->
+   coleta de recursos na cidade -> treino -> hospital -> missoes -> VIP/taverna
+   -> construcoes -> pesquisa -> escoteiros -> barbaros -> coleta no mapa;
+   (construcoes e pesquisa usam zoom e ficam juntos no fim da cidade; a coleta
+   e sempre a ultima e encerra a instancia);
 4. FECHA o emulador daquela farm e passa para a proxima;
-5. quando termina todas, espera os minutos de hibernacao configurados e
-   recomeca a rodada.
+5. quando termina todas, sorteia um tempo entre o minimo e o maximo
+   configurados, espera com os emuladores fechados e recomeca a rodada.
 Isso reduz a carga no PC e a chance de conflitos. O botao "Parar" encerra o
 worker, fecha a instancia atual e para a sequencia. Para voltar ao modo paralelo
 (todas as instancias abertas ao mesmo tempo), use "sequential_instances": false
@@ -46,24 +53,44 @@ no config.json (avancado).
 
 Comportamento da coleta
 -----------------------
-- Antes de coletar, o bot confere a lista "Tropas" do jogo. Se ainda houver
-  coleta em andamento, NAO reenvia filas repetidas: a rodada termina, o emulador
-  e fechado e a verificacao e refeita na rodada seguinte.
-- Quando as marchas retornam, ele envia as filas configuradas novamente.
-- Enquanto houver coleta ativa, o bot aguarda as marchas de coleta terminarem
-  antes de iniciar um novo lote de filas.
-- O tempo de espera entre rodadas e o campo "Hibernar por ___ minutos" na aba
-  Coletas (0 = sem pausa; padrao 10 min).
+- Antes de coletar, o bot confere a lista "Tropas" do jogo e identifica o que
+  ja esta coletando, por recurso. Ele envia somente as filas marcadas que
+  ainda nao estao ativas (ex.: 1 de 3 ativa -> envia as outras 2).
+- Quando todas as filas marcadas ja estao coletando, ele nao envia nada: fecha
+  o emulador e espera a proxima rodada.
+- O tempo de espera entre rodadas fica na aba Hibernacao, em uma faixa de
+  minutos (padrao 5 a 10). O bot sorteia um tempo dentro da faixa a cada rodada.
 
 Seguranca
 ---------
 - O bot nao clica em "X" de paineis de evento/loja para evitar compras: usa o
   botao Voltar do Android.
+- O bot confere a verificacao/captcha antes de cada tarefa; se aparecer o
+  desafio, ele pausa e espera voce resolver. O frame fica salvo em
+  logs/verificacao_*.png para extrair um template real.
 - O botao "Parar" interrompe a automacao, fecha a instancia atual e para a
   sequencia na hora.
+
+Ordem e prontidao dos modulos
+-----------------------------
+- Na aba Central, abaixo dos cartoes, aparece "Ordem ativa: ..." com os
+  modulos ligados na sequencia real. O log tambem mostra "Ordem do ciclo: ...".
+- Para ver a ordem e o que falta em cada modulo SEM abrir o emulador:
+    python -m src.cli --plan            (ou --plan Farm_2)
+- O painel "Pronto para rodar" cobre todos os modulos ativos; os modulos
+  parciais/incompletos (Construcoes, Pesquisa, Hospital, Missoes, VIP/Taverna,
+  Barbaros, Escoteiros) mostram aviso. Leia docs/PLANO_MODULOS.md antes de
+  liga-los: eles ainda tem fallbacks que podem clicar em Comprar/Acelerar.
+  Os modulos seguros hoje sao: Pop-ups, Alianca, Coleta cidade, Treino
+  (calibrado na leidian0) e Coletas. Construcoes MVP (so Prefeitura, seguindo
+  a cadeia real de Ir do jogo; sem gemas/speedups; para em obra/fila) esta
+  implementado: marque a Prefeitura e o nivel atual na aba Construcoes. Ao
+  vivo o bot iniciou o Quartel 10->11 (timer 11:10:33) sem gemas/speedups; a
+  confirmacao do timer foi corrigida depois e falta um ciclo completo de sucesso.
 
 Dicas
 -----
 - Rode "Testar ADB" e "Diagnostico" na aba Configuracao se algo nao conectar.
 - Veja README.md para detalhes, solucao de problemas e como gerar o exe.
+- Plano de cada modulo e da sequencia: docs/PLANO_MODULOS.md.
 - Licenca de uso: LICENSE.

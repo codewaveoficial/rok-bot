@@ -3,303 +3,347 @@ from __future__ import annotations
 import numpy as np
 
 from src.tasks.base import BaseTask, TaskContext
-from src.vision.upgrade_ui import (
-    find_first_ir_button,
-    find_panel_upgrade_button,
-    find_radial_upgrade_button,
-    looks_like_upgrade_panel,
+from src.vision.ocr_buttons import ocr_available
+from src.vision.upgrade_flow import (
+    UpgradePanel,
+    find_build_timer,
+    find_radial_green_button,
+    read_panel_title,
+    read_upgrade_panel,
 )
 
 
 class UpgradeTask(BaseTask):
-    """Fluxo UI real:
+    """Construções — MVP: rush da Prefeitura pela cadeia do planner.
 
-    1) Clica Prefeitura
-    2) Clica seta verde/amarela de nível (menu)
-    3) Se houver botão Ir (pré-req) → clica o primeiro → menu do prédio → seta → painel
-    4) Repete até poder construir ou já estar construindo
+    Escopo fechado com o usuário:
+    - só a Prefeitura como alvo; quando o painel pede "Ir", segue SOMENTE os
+      pré-requisitos que o planner (`rush_chain`) lista para a próxima
+      Prefeitura — nunca fillers (academia/quartel/... de `next_upgrades`);
+    - nunca gasta gemas nem speedups: o botão ciano "Aprimorar" é o único
+      allow; "Instantâneo"/"Acelerar" (laranja), "Comprar"/"Obter" e "Ir"
+      nunca entram no allow;
+    - para quando o radial não tem seta verde (prédio em obra) ou quando o
+      painel/status indica fila cheia;
+    - no máximo UMA obra por ciclo; só retorna True com o timer de obra
+      detectado perto do prédio clicado.
     """
 
     name = "upgrade"
-    title = "Upar Prefeitura (cadeia Ir)"
+    title = "Construções (rush da Prefeitura)"
     templates = []
     use_layout_fallback = False
-    max_ir_depth = 10
+    max_ir_depth = 8
 
     def can_run(self, screenshot: np.ndarray, ctx: TaskContext) -> bool:
         if ctx.is_loading_screen(screenshot):
             return False
-        return True
+        if not ocr_available():
+            return False
+        points = ctx.instance_cfg.get("building_points") or {}
+        if "city_hall" not in points:
+            return False
+        ch = self._city_hall_level(ctx)
+        if ch is None:
+            return False
+        from src.planner.city_hall import rush_chain
+
+        return bool(rush_chain(ch))
+
+    @staticmethod
+    def _city_hall_level(ctx: TaskContext) -> int | None:
+        try:
+            ch = int(ctx.instance_cfg.get("city_hall", 1) or 1)
+        except (TypeError, ValueError):
+            return None
+        if ch < 1 or ch > 25:
+            return None
+        return ch
 
     def run(self, screenshot: np.ndarray, ctx: TaskContext) -> bool:
         ctx.last_screenshot = screenshot
-        # Import local: evita ciclo engine.worker -> tasks -> engine
         from src.engine.modules import module_use_zoom
+        from src.planner.city_hall import rush_chain
 
         if not ctx.prepare_city_view(zoom=module_use_zoom(ctx.config, self.name)):
             return False
-
         points = ctx.instance_cfg.get("building_points") or {}
         if "city_hall" not in points:
-            ctx.log("Prefeitura não marcada — marque na aba Construções.")
+            ctx.log("Construções: Prefeitura não marcada — marque na aba Construções.")
+            return False
+        ch = self._city_hall_level(ctx)
+        if ch is None:
+            ctx.log("Construções: nível da Prefeitura inválido (use 1–25).")
+            return False
+        chain = rush_chain(ch)
+        if not chain:
+            ctx.log("Construções: planner sem alvo (Prefeitura no nível máximo?).")
+            return False
+        target = chain[-1]
+        expected_prereqs = {plan.building: plan.level for plan in chain[:-1]}
+        prereq_txt = (
+            ", ".join(f"{b} nv.{lv}" for b, lv in expected_prereqs.items())
+            or "nenhum"
+        )
+        ctx.log(
+            f"Construções: planner CH {ch} → Prefeitura nv.{target.level}; "
+            f"lista direta do planner: {prereq_txt} (a cadeia real do jogo "
+            "manda; pré-requisitos encadeados são seguidos via Ir)."
+        )
+        if target.building != "city_hall":
+            ctx.log("Construções: planner não apontou a Prefeitura — não sigo.")
             return False
 
-        ctx.log("Passo 1: abrir Prefeitura...")
+        # 1) Abre a Prefeitura e o painel pelo menu radial (seta verde).
+        ctx.log("Construções: abrindo a Prefeitura...")
         if not ctx.click_building("city_hall"):
+            ctx.log("Construções: não consegui clicar na Prefeitura.")
             return False
-        ctx.wait(0.85)
-
-        near = self._building_xy(ctx, "city_hall")
-        if not self._click_radial_upgrade(ctx, near=near, city_hall=True):
-            ctx.log("Não achei a seta de nível na Prefeitura (inclui troca de idade).")
-            self._close_menus(ctx)
+        ctx.wait(0.9)
+        radial = self._click_green_radial(ctx, "Prefeitura")
+        if radial is None:
+            ctx.log(
+                "Construções: sem seta verde na Prefeitura — obra em andamento "
+                "ou fila cheia; parando sem clicar."
+            )
+            self._close_panel(ctx)
             return False
         ctx.wait(1.2)
-
-        started = self._resolve_panel_chain(ctx, depth=0)
-        if started:
-            self._after_build_reset(ctx)
-            return True
-
-        ctx.log("Cadeia da Prefeitura sem upgrade possível agora.")
-        self._close_menus(ctx)
-        return False
-
-    def _resolve_panel_chain(self, ctx: TaskContext, depth: int) -> bool:
-        if depth > self.max_ir_depth or ctx.aborted():
+        panel = self._wait_for_panel(ctx)
+        if not panel.title:
+            ctx.log("Construções: painel de upgrade não apareceu — não clico às cegas.")
+            self._close_panel(ctx)
             return False
 
-        # Após seta da Prefeitura o painel demora; NÃO clicar outra seta radial
-        # nesse meio-tempo (isso fechava/estragava o modal).
-        shot = None
-        for attempt in range(1, 10):
-            shot = ctx.shot(refresh=True)
-            if looks_like_upgrade_panel(shot) or find_first_ir_button(shot) is not None:
-                if attempt > 1:
-                    ctx.log(f"Painel/Ir visível na tentativa {attempt}.")
+        current_building = "city_hall"
+        current_radial = radial
+        visited: set[str] = set()
+        for depth in range(self.max_ir_depth + 1):
+            if ctx.aborted():
                 break
-            # Só após um Ir: o próximo prédio pode ter só menu radial
-            if depth > 0 and attempt == 1:
-                if self._click_radial_upgrade(ctx, near=None, after_ir=True):
-                    ctx.wait(0.9)
-                    continue
-            ctx.wait(0.45)
-        assert shot is not None
+            if current_building in visited:
+                ctx.log(
+                    f"Construções: ciclo na cadeia (voltou a {current_building}) "
+                    "— parando."
+                )
+                self._close_panel(ctx)
+                return False
+            visited.add(current_building)
+            ctx.log(
+                f"Construções: painel {panel.building} alvo nv."
+                f"{panel.target_level} | estado={panel.state} | "
+                f"botões={[b.text for b in panel.buttons]}"
+            )
+            if panel.building is None:
+                ctx.log("Construções: título do painel não reconhecido — não clico.")
+                self._close_panel(ctx)
+                return False
+            if panel.building != current_building:
+                ctx.log(
+                    f"Construções: painel aberto é {panel.building}, esperava "
+                    f"{current_building} — não clico."
+                )
+                self._close_panel(ctx)
+                return False
+            if panel.state == "queue_full":
+                ctx.log(
+                    "Construções: fila de construção cheia/ocupada — parando "
+                    "sem clicar em acelerar/comprar."
+                )
+                self._close_panel(ctx)
+                return False
+            if panel.state == "in_progress":
+                ctx.log("Construções: obra em andamento — não clico em acelerar.")
+                self._close_panel(ctx)
+                return False
+            if panel.state == "denied":
+                ctx.log(
+                    "Construções: painel nega recursos/comprar (Comprar/Obter/"
+                    "Insuficiente) — não clico."
+                )
+                self._close_panel(ctx)
+                return False
+            if panel.state in ("ocr_unavailable", "other_building", "unknown"):
+                ctx.log(
+                    "Construções: sem botão seguro de Aprimorar — não clico às cegas."
+                )
+                self._close_panel(ctx)
+                return False
 
-        ir = find_first_ir_button(shot)
-        if ir is not None:
-            ctx.log(f"Pré-requisito: clicando Ir em {ir[0]},{ir[1]} (profundidade {depth})")
-            if not ctx.tap_xy(ir[0], ir[1], "Ir (pré-requisito)"):
+            if panel.state == "ir":
+                ir = panel.ir
+                if ir is None:
+                    self._close_panel(ctx)
+                    return False
+                ctx.log(
+                    f"Construções: pré-requisito pendente — clicando Ir em "
+                    f"({ir.x},{ir.y}) [lista direta do planner: {prereq_txt}]."
+                )
+                if not ctx.tap_xy(ir.x, ir.y, "Ir (pré-requisito)"):
+                    self._close_panel(ctx)
+                    return False
+                ctx.wait(1.3)
+                next_radial = self._click_green_radial(
+                    ctx, "pré-requisito"
+                )
+                if next_radial is None:
+                    ctx.log(
+                        "Construções: pré-requisito sem seta verde — obra em "
+                        "andamento ou fila cheia; parando."
+                    )
+                    self._close_panel(ctx)
+                    return False
+                ctx.wait(1.2)
+                next_panel = self._wait_for_panel(ctx)
+                if not next_panel.title:
+                    ctx.log("Construções: painel do pré-requisito não apareceu.")
+                    self._close_panel(ctx)
+                    return False
+                if next_panel.building is None:
+                    ctx.log(
+                        "Construções: título do pré-requisito não reconhecido "
+                        "— não clico."
+                    )
+                    self._close_panel(ctx)
+                    return False
+                if next_panel.building in expected_prereqs:
+                    ctx.log(
+                        f"Construções: Ir abriu {next_panel.building} nv."
+                        f"{next_panel.target_level} (pré-requisito da lista "
+                        "direta do planner) — ok."
+                    )
+                else:
+                    ctx.log(
+                        f"Construções: Ir abriu {next_panel.building} nv."
+                        f"{next_panel.target_level}, fora da lista direta do "
+                        "planner — seguindo a cadeia real do jogo (autorizado)."
+                    )
+                current_building = next_panel.building
+                current_radial = next_radial
+                panel = next_panel
+                continue
+
+            # state == "ready"
+            allow = panel.allow
+            if allow is None:
+                ctx.log("Construções: painel pronto sem botão Aprimorar — não clico.")
+                self._close_panel(ctx)
+                return False
+            if (
+                current_building == "city_hall"
+                and expected_prereqs
+                and panel.target_level is not None
+            ):
+                ctx.log(
+                    "Construções: planner esperava pré-requisitos, mas o painel "
+                    "da Prefeitura está pronto — seguindo o jogo (nível salvo "
+                    "pode estar desatualizado)."
+                )
+            ctx.log(
+                f"Construções: painel pronto — clicando uma única vez em "
+                f"'{allow.text or 'Aprimorar'}' em ({allow.x},{allow.y}); "
+                "sem gemas/speedups."
+            )
+            if not ctx.tap_xy(allow.x, allow.y, "Aprimorar (seguro)"):
+                self._close_panel(ctx)
                 return False
             ctx.wait(1.4)
-            if not self._click_radial_upgrade(ctx, near=None, after_ir=True):
-                ctx.log("Após Ir: seta de nível não encontrada — tentando painel direto.")
+            after = ctx.shot(refresh=True)
+            timer = find_build_timer(after, current_radial)
+            if timer:
+                ctx.log(
+                    f"Construções: obra iniciada em {current_building} — timer "
+                    f"{timer} detectado perto do prédio. Nenhuma gema/speedup "
+                    "clicado."
+                )
+                self._close_panel(ctx)
+                return True
+            # Sem timer: pode ser fila cheia, sem recursos ou confirmação.
+            after_panel = read_upgrade_panel(after)
+            if after_panel.state == "queue_full":
+                ctx.log(
+                    "Construções: fila cheia/ocupada após o clique — parando; "
+                    "não clico de novo."
+                )
+            elif after_panel.state == "denied":
+                ctx.log(
+                    "Construções: painel pediu compra/recursos após o clique — "
+                    "parando; não clico de novo."
+                )
+            elif after_panel.title or after_panel.allow is not None:
+                ctx.log(
+                    "Construções: clique enviado, mas o painel não confirmou a "
+                    "obra — não repito o clique."
+                )
             else:
-                ctx.wait(0.9)
-            return self._resolve_panel_chain(ctx, depth + 1)
+                ctx.log(
+                    "Construções: clique enviado, mas não confirmei o timer da "
+                    "obra — não repito o clique."
+                )
+            self._close_panel(ctx)
+            return False
 
-        if looks_like_upgrade_panel(shot):
-            btn = find_panel_upgrade_button(shot)
-            if btn is not None:
-                ctx.log(f"Sem pré-req — aprimorar/construir em {btn[0]},{btn[1]}")
-                if ctx.tap_xy(btn[0], btn[1], "Aprimorar/Construir"):
-                    ctx.wait(0.8)
-                    shot2 = ctx.shot(refresh=True)
-                    btn2 = find_panel_upgrade_button(shot2)
-                    if btn2 is not None and looks_like_upgrade_panel(shot2):
-                        ctx.tap_xy(btn2[0], btn2[1], "Confirmar aprimorar")
-                        ctx.wait(0.6)
-                    ctx.log("Construção iniciada (ou confirmada).")
-                    return True
-            ctx.log("Painel aberto sem Ir e sem botão de construir (recursos ou já em obra).")
-        else:
-            ctx.log("Após abrir prédio: painel de upgrade não apareceu — não forço Aprimorar.")
+        ctx.log("Construções: profundidade de Ir excedida — parando.")
+        self._close_panel(ctx)
         return False
 
-    def _click_radial_upgrade(
-        self,
-        ctx: TaskContext,
-        *,
-        near: tuple[int, int] | None,
-        after_ir: bool = False,
-        city_hall: bool = False,
-    ) -> bool:
-        from src.vision.upgrade_ui import (
-            _is_blue_button_color,
-            _is_green_button_color,
-            find_radial_upgrade_button,
-        )
-
+    def _click_green_radial(
+        self, ctx: TaskContext, what: str
+    ) -> tuple[int, int] | None:
+        """Acha e clica a seta verde do radial; None se não houver (em obra)."""
         shot = ctx.shot(refresh=True)
-        if after_ir:
-            ctx.wait(0.45)
-            shot = ctx.shot(refresh=True)
-            hit = find_radial_upgrade_button(
-                shot, near=None, search_radius=280, wall_menu=True
-            )
-        elif city_hall:
-            # Raio curto — raio grande caía no hospital à direita
-            hit = find_radial_upgrade_button(
-                shot, near=near, search_radius=140, city_hall=True
-            )
-            if hit is None and near is not None:
-                hit = find_radial_upgrade_button(
-                    shot, near=near, search_radius=180, city_hall=True
-                )
-            # Nunca buscar a tela inteira sem near (selecionava hospital)
-        else:
-            hit = find_radial_upgrade_button(shot, near=near, search_radius=200)
-            if hit is None:
-                hit = find_radial_upgrade_button(shot, near=None, search_radius=260)
-        if hit is None:
-            return False
-
-        x, y = int(hit[0]), int(hit[1])
-
-        # Segurança Prefeitura: não clicar longe à direita do ponto marcado (hospital)
-        if city_hall and near is not None:
-            if x > near[0] + 130 or y > near[1] + 140:
-                ctx.log(
-                    f"Abortado: candidato ({x},{y}) longe demais da Prefeitura "
-                    f"({near[0]},{near[1]}) — evitava hospital."
-                )
-                return False
-
-        def _ok_upgrade_color(r: float, g: float, b: float) -> bool:
-            if _is_blue_button_color(r, g, b):
-                return False
-            if _is_green_button_color(r, g, b):
-                return True
-            # Seta amarela da idade — mas não o botão castelo (amarelo puro sem verde)
-            if city_hall and r > 160 and g > 120 and b < 120 and r > b + 40:
-                return True
-            return False
-
-        for step in range(10):
-            r, g, b = self._sample_rgb(ctx, x, y)
-            if _ok_upgrade_color(r, g, b):
-                break
-            if _is_blue_button_color(r, g, b) or b >= g:
-                # Prefeitura: "i" à esquerda da seta → ir para a DIREITA
-                # Muralha: guarnição à direita da seta → ir para a ESQUERDA
-                if city_hall:
-                    x += 16
-                    ctx.log(f"Ajuste anti-i: ({x - 16},{y}) era azul → ({x},{y})")
-                else:
-                    x -= 16
-                    ctx.log(f"Ajuste anti-guarnição: ({x + 16},{y}) era azul → ({x},{y})")
-            else:
-                break
-        else:
-            ctx.log("Abortado: não achei ponto verde/amarelo seguro.")
-            return False
-
-        r, g, b = self._sample_rgb(ctx, x, y)
-        if not _ok_upgrade_color(r, g, b):
-            ctx.log(f"Abortado: cor final RGB=({r:.0f},{g:.0f},{b:.0f}) inválida.")
-            return False
-
-        if city_hall and not self._has_green_ring(ctx, x, y):
-            for dx in (12, 20, 28, 36, 44):
-                nx = x + dx
-                if self._has_green_ring(ctx, nx, y) and _ok_upgrade_color(
-                    *self._sample_rgb(ctx, nx, y)
-                ):
-                    x = nx
-                    r, g, b = self._sample_rgb(ctx, x, y)
-                    ctx.log(f"Ajuste anel verde (longe do i): ({x},{y})")
-                    break
-            else:
-                ctx.log("Abortado: sem anel verde (provável 'i' ou castelo).")
-                return False
-
-        kind = "idade" if city_hall else ("muralha" if after_ir else "seta")
-        ctx.log(f"Botão de nível ({kind}) em {x},{y} RGB=({r:.0f},{g:.0f},{b:.0f})")
-        # Só compensa à esquerda na muralha. Na Prefeitura isso caía no "i".
-        tap_x = x - 20 if after_ir else x
-        if tap_x != x:
-            ctx.log(f"Compensação clique muralha: tap em {tap_x},{y} (detectado {x})")
-        return ctx.tap_xy(tap_x, y, "seta nível (menu)")
-
-    def _has_green_ring(self, ctx: TaskContext, x: int, y: int) -> bool:
-        import math
-
-        green_hits = 0
-        for ang in range(0, 360, 30):
-            sx = int(x + 18 * math.cos(math.radians(ang)))
-            sy = int(y + 18 * math.sin(math.radians(ang)))
-            r, g, b = self._sample_rgb(ctx, sx, sy)
-            if g > r + 15 and g > b + 20 and g > 120:
-                green_hits += 1
-        return green_hits >= 4
-
-    def _sample_rgb(self, ctx: TaskContext, x: int, y: int) -> tuple[float, float, float]:
-        shot = ctx.shot()
-        h, w = shot.shape[:2]
-        rad = 12
-        x0, y0 = max(0, x - rad), max(0, y - rad)
-        x1, y1 = min(w, x + rad), min(h, y + rad)
-        patch = shot[y0:y1, x0:x1]
-        if patch.size == 0:
-            return 0.0, 0.0, 0.0
-        m = patch.mean(axis=(0, 1))
-        return float(m[0]), float(m[1]), float(m[2])
-
-    def _building_xy(self, ctx: TaskContext, name: str) -> tuple[int, int] | None:
-        pt = ctx.building_point(name)
-        if pt is None:
+        pos = find_radial_green_button(shot)
+        if pos is None:
             return None
-        w, h = ctx.size()
-        return int(pt[0] * w), int(pt[1] * h)
+        ctx.log(f"Construções: seta verde de {what} em {pos[0]},{pos[1]}.")
+        if not ctx.tap_xy(pos[0], pos[1], f"seta nível ({what})"):
+            return None
+        return pos
 
-    def _close_menus(self, ctx: TaskContext) -> None:
-        """Fecha painel/menu sem clicar HUD/gemas nem Aprimorar."""
-        shot = ctx.shot(refresh=True)
-        if looks_like_upgrade_panel(shot) or find_first_ir_button(shot) is not None:
-            red = ctx.find_red_close_button(shot)
-            if red is not None:
-                ctx.tap_xy(red[0], red[1], "fechar painel X")
-                ctx.wait(0.4)
-                return
-            # Fallback: canto superior-direito do modal (não barra de gemas)
-            ctx.tap_ratio(0.78, 0.18, "fechar painel (canto)")
-            ctx.wait(0.4)
-            return
-        if ctx.has_blocking_overlay(shot):
-            red = ctx.find_red_close_button(shot)
-            if red is not None:
-                ctx.tap_xy(red[0], red[1], "fechar overlay X")
-                ctx.wait(0.4)
-                return
-        # Recolhe menu radial: toque longe do prédio, fora da HUD
-        ctx.tap_ratio(0.18, 0.55, "recolher menu")
-        ctx.wait(0.3)
+    def _wait_for_panel(self, ctx: TaskContext) -> UpgradePanel:
+        """Espera o título 'Aprimorar …' aparecer e lê o painel completo."""
+        for attempt in range(1, 9):
+            shot = ctx.shot(refresh=True)
+            title = read_panel_title(shot)
+            if title and "aprimorar" in title:
+                if attempt > 1:
+                    ctx.log(f"Construções: painel visível na tentativa {attempt}.")
+                return read_upgrade_panel(shot, title=title)
+            ctx.wait(0.45)
+        return UpgradePanel()
 
-    def _after_build_reset(self, ctx: TaskContext) -> None:
-        ctx.log("Reset vista: fechar → mapa → cidade → zoom...")
-        self._close_menus(ctx)
-        if not ctx.go_map():
-            ctx.log("Reset: falhou ao abrir o mapa — tentando só voltar à cidade.")
-        else:
-            ctx.wait(1.2)
-        # go_city pode falhar no loading da transição mapa↔cidade; insiste.
-        back = False
-        for attempt in range(1, 5):
-            if ctx.is_loading_screen():
-                ctx.log(f"Reset: carregando (tentativa {attempt}/4)...")
-                ctx.wait(2.0)
-                continue
-            if ctx.go_city():
-                back = True
+    def _close_panel(self, ctx: TaskContext) -> None:
+        """Fecha o painel com back e recentraliza a cidade.
+
+        O “Ir” faz a câmera p/ o prédio do pré-requisito; sem recentralizar,
+        o ponto salvo da Prefeitura deixaria de valer no próximo ciclo. O
+        mapa→cidade recentraliza mantendo o zoom.
+        """
+        for _ in range(2):
+            try:
+                shot = ctx.shot(refresh=True)
+                title = read_panel_title(shot)
+            except Exception:
                 break
-            ctx.log(f"Reset: ainda fora da cidade (tentativa {attempt}/4).")
+            if not (title and "aprimorar" in title):
+                break
+            try:
+                ctx.device.back()
+            except Exception:
+                break
+            ctx.wait(0.55)
+        self._recenter_city(ctx)
+
+    def _recenter_city(self, ctx: TaskContext) -> None:
+        """Mapa → cidade: recentraliza a câmera (mantém o zoom) sem clicar em HUD."""
+        try:
+            if ctx.go_map():
+                ctx.wait(1.0)
+            ctx.go_city()
             ctx.wait(1.0)
-        if not back:
-            ctx.log("Reset: NÃO voltei para a cidade — próximo ciclo tenta de novo.")
-            ctx.city_view_ready = False  # type: ignore[attr-defined]
-            return
-        ctx.wait(0.5)
-        ctx.city_view_ready = False  # type: ignore[attr-defined]
-        if not ctx._apply_city_zoom():
-            ctx.log("Reset: zoom falhou após voltar à cidade.")
-        ctx.wait(0.4)
+            try:
+                ctx.zoom_lost = True
+            except Exception:
+                pass
+        except Exception:
+            pass

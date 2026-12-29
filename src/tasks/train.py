@@ -95,6 +95,9 @@ class TrainTask(BaseTask):
 
         ctx.log(f"Treino: verificando {len(buildings)} campo(s) marcado(s)...")
         acted = False
+        # Fecha UI de campo que tenha sobrado de uma execução/rodada anterior
+        # (menu radial de outro campo, painel, popup de coleta) antes de começar.
+        self._clear_field_ui(ctx, near=None)
         city_shot = ctx.shot(refresh=True)
 
         for building in buildings:
@@ -107,15 +110,14 @@ class TrainTask(BaseTask):
             near = self._building_xy(ctx, building)
             matcher = getattr(ctx, "matcher", None)
 
-            clicked_at = self._click_train_field(ctx, city_shot, building, near, label)
-            if clicked_at is None:
+            # Sequência: campo → vazio → campo. O 1º toque pode abrir a coleta
+            # de tropas prontas (ou um menu que fica na frente do próximo
+            # campo); o clique no vazio fecha essa UI e o 2º toque abre o
+            # campo para o treino.
+            near, shot = self._prime_field(ctx, building, label, near, city_shot)
+            if near is None:
                 ctx.log(f"{label}: não achei o campo (template nem ponto) — pulei.")
                 continue
-            near = clicked_at
-            # O menu radial anima depois do clique: espera com frames frescos
-            # em vez de avaliar uma captura cedo demais (o frame velho escondia
-            # o botão de treino do arqueiro/estábulo).
-            shot = self._wait_for_radial_menu(ctx, near, matcher)
             # Já treinando = menu radial com ícone >> (acelerar) no meio
             sp = find_radial_speedup_button(
                 shot, near=near, search_radius=180, matcher=matcher
@@ -124,7 +126,7 @@ class TrainTask(BaseTask):
                 ctx.log(
                     f"{label}: ícone >> em ({sp[0]},{sp[1]}) — já treinando, desmarcando."
                 )
-                self._deselect_field(ctx, near)
+                self._clear_field_ui(ctx, near=near)
                 city_shot = ctx.shot(refresh=True)
                 continue
             ctx.log(f"{label}: sem ícone >> — tentando abrir treino.")
@@ -132,6 +134,10 @@ class TrainTask(BaseTask):
             opened = self._open_train_panel(ctx, shot, near=near, building=building)
             if not opened:
                 ctx.log(f"{label}: menu fraco — reclicando prédio...")
+                # Fecha qualquer UI parcial/errada antes de reclicar — um menu
+                # radial de outro campo aberto faria o clique cair nos botões
+                # dele (ex.: o "i" de informações do Estábulo).
+                self._clear_field_ui(ctx, near=near)
                 again = self._click_train_field(
                     ctx, ctx.shot(refresh=True), building, near, label
                 )
@@ -144,7 +150,7 @@ class TrainTask(BaseTask):
                 )
                 if sp is not None:
                     ctx.log(f"{label}: ícone >> após reclique — pulando.")
-                    self._deselect_field(ctx, near)
+                    self._clear_field_ui(ctx, near=near)
                     city_shot = ctx.shot(refresh=True)
                     continue
                 opened = self._open_train_panel(
@@ -152,14 +158,14 @@ class TrainTask(BaseTask):
                 )
             if not opened:
                 ctx.log(f"{label}: não abri o painel de treino — pulei.")
-                self._deselect_field(ctx, near)
+                self._clear_field_ui(ctx, near=near)
                 city_shot = ctx.shot(refresh=True)
                 continue
 
             shot = ctx.shot(refresh=True)
             if not looks_like_train_panel(shot):
                 ctx.log(f"{label}: painel não confirmado após abrir — pulei.")
-                self._deselect_field(ctx, near)
+                self._clear_field_ui(ctx, near=near)
                 city_shot = ctx.shot(refresh=True)
                 continue
 
@@ -186,7 +192,7 @@ class TrainTask(BaseTask):
             if action == "acelerar":
                 ctx.log(f"{label}: já treinando (ACELERAR) — pulando.")
                 ctx.close_train_panel()
-                self._deselect_field(ctx, near)
+                self._clear_field_ui(ctx, near=near)
                 city_shot = ctx.shot(refresh=True)
                 continue
 
@@ -198,7 +204,7 @@ class TrainTask(BaseTask):
                     ctx.log(f"{label}: não consegui iniciar treino.")
 
             ctx.close_train_panel()
-            self._deselect_field(ctx, near)
+            self._clear_field_ui(ctx, near=near)
             ctx.wait(0.25)
             city_shot = ctx.shot(refresh=True)
 
@@ -324,44 +330,137 @@ class TrainTask(BaseTask):
         h, w = img.shape[:2]
         return max(w, h) > 160 or (w * h) > 22_000
 
+    @staticmethod
+    def _patch_looks_empty(shot: np.ndarray, x: int, y: int, radius: int = 22) -> bool:
+        """True se ao redor de (x,y) parece terreno vazio (não prédio/botão/painel).
+
+        Medido nas capturas reais: grama/terra ~0% azul e ~0% branco; prédios
+        ~18–25% azul; botões azuis do menu radial 74%+ azul e 10–40% branco.
+        Evita o "ponto vazio" marcado cair num prédio/UI e abrir o painel de
+        outro campo.
+        """
+        import cv2
+
+        h, w = shot.shape[:2]
+        x0, x1 = max(0, x - radius), min(w, x + radius)
+        y0, y1 = max(0, y - radius), min(h, y + radius)
+        if x1 - x0 < 20 or y1 - y0 < 20:
+            return False
+        patch = shot[y0:y1, x0:x1]
+        hsv = cv2.cvtColor(patch, cv2.COLOR_RGB2HSV)
+        rgb = patch.astype(np.int16)
+        r, g, b = rgb[:, :, 0], rgb[:, :, 1], rgb[:, :, 2]
+        blue = ((b > r + 18) & (b > g + 2)).mean()
+        white = ((hsv[:, :, 2] > 205) & (hsv[:, :, 1] < 50)).mean()
+        colorful = ((hsv[:, :, 2] > 190) & (hsv[:, :, 1] > 70)).mean()
+        return (
+            float(blue) < 0.06
+            and float(white) < 0.06
+            and float(colorful) < 0.12
+        )
+
+    def _clear_field_ui(
+        self, ctx: TaskContext, near: tuple[int, int] | None = None
+    ) -> None:
+        """Fecha UI de campo que tenha ficado aberta (painel, popup ou menu radial).
+
+        O menu radial de um campo (info / >> / treinar) pode ficar aberto na
+        cidade e cobrir o campo seguinte — o clique seguinte cairia num botão
+        dele (ex.: o "i" do Estábulo quando o alvo era o campo de arqueiros).
+        Aqui: painel de treino fecha com back/X; popup/recompensa com clear_ui;
+        menu radial/menu aberto com o clique no vazio (validado).
+        """
+        shot = ctx.shot(refresh=True)
+        try:
+            if ctx.is_train_panel(shot) or looks_like_train_panel(shot):
+                ctx.close_train_panel()
+                ctx.wait(0.35)
+                shot = ctx.shot(refresh=True)
+        except Exception:
+            pass
+        try:
+            if ctx.has_blocking_overlay(shot) or ctx._looks_like_modal(shot):
+                ctx.clear_ui(rounds=2)
+                ctx.wait(0.30)
+        except Exception:
+            pass
+        self._deselect_field(ctx, near=near)
+        ctx.wait(0.25)
+
+    def _prime_field(
+        self,
+        ctx: TaskContext,
+        building: str,
+        label: str,
+        near: tuple[int, int] | None,
+        city_shot: np.ndarray | None,
+    ) -> tuple[tuple[int, int] | None, np.ndarray | None]:
+        """Sequência campo → vazio → campo antes de abrir o treino.
+
+        1) Fecha UI que tenha sobrado do campo anterior (menu radial/painel).
+        2) 1º toque no campo: se houver tropa pronta para coletar, o jogo abre
+           a coleta/entrega ou o menu radial.
+        3) Clique no vazio: fecha essa UI (de coleta/info/menu).
+        4) 2º toque no campo: abre o campo para o treino; espera o menu radial.
+
+        Retorna (ponto_do_campo, frame_do_menu_radial) ou (None, None).
+        """
+        self._clear_field_ui(ctx, near=near)
+        city_shot = ctx.shot(refresh=True)
+        first = self._click_train_field(
+            ctx, city_shot, building, near, f"{label} (1º toque)"
+        )
+        if first is None:
+            return None, None
+        near = first
+        ctx.wait(0.65)
+        # Clique no vazio: fecha coleta/painel/menu antes de abrir o treino.
+        self._clear_field_ui(ctx, near=near)
+        ctx.wait(0.25)
+        clicked_at = self._click_train_field(
+            ctx, ctx.shot(refresh=True), building, near, label
+        )
+        if clicked_at is None:
+            return None, None
+        near = clicked_at
+        shot = self._wait_for_radial_menu(ctx, near, getattr(ctx, "matcher", None))
+        return near, shot
+
     def _deselect_field(
         self, ctx: TaskContext, near: tuple[int, int] | None = None
     ) -> None:
-        """Clique em área vazia para desmarcar o prédio antes do próximo campo.
+        """Clique único em área vazia para fechar o menu radial do campo.
 
-        `near` = ponto do campo selecionado. A checagem de "ainda selecionado"
-        fica limitada à vizinhança do campo: antes usava busca global e achava
-        qualquer botão azul do HUD (missões etc.), fazendo um retry inútil de
-        ~7s em todo campo (o "desmarcar retry" que aparecia em todos).
+        Antes checava "ainda selecionado" e repetia o clique; a checagem dava
+        falso positivo nas bolhas de treino da cidade (gastava ~30 s antes do
+        1º campo) e não é necessária: painel/popup são fechados pelo
+        ``_clear_field_ui`` e a sequência campo → vazio → campo repete o
+        clique no vazio na etapa seguinte. ``near`` fica por compatibilidade.
         """
-        from src.vision.train_ui import (
-            find_floating_train_menu_button,
-            marked_empty_click_point,
-        )
+        from src.vision.train_ui import marked_empty_click_point
 
-        def _still_selected(shot: np.ndarray) -> bool:
-            if looks_like_train_panel(shot):
-                return True
-            if near is not None:
-                if (
-                    find_radial_speedup_button(
-                        shot, near=near, search_radius=180
-                    )
-                    is not None
-                ):
-                    return True
-                return (
-                    find_floating_train_menu_button(
-                        shot, near=near, search_radius=300
-                    )
-                    is not None
-                )
-            return find_floating_train_menu_button(shot, near=None) is not None
+        # 0) Validação: só clica onde o patch parece terreno vazio. Se o ponto
+        # marcado caiu num prédio/botão/painel, NÃO clica (abriria a UI de outro
+        # campo — foi o caso do "vazio" que acertou o Estábulo).
+        w, h = ctx.size()
+        base = ctx.shot(refresh=True)
+        bp_px: list[tuple[float, float]] = []
+        for v in (ctx.instance_cfg.get("building_points") or {}).values():
+            try:
+                bp_px.append((float(v[0]) * w, float(v[1]) * h))
+            except (TypeError, ValueError, IndexError):
+                continue
+
+        def _safe(pt: tuple[int, int] | None) -> bool:
+            if pt is None:
+                return False
+            if any((pt[0] - bx) ** 2 + (pt[1] - by) ** 2 < 70**2 for bx, by in bp_px):
+                return False
+            return self._patch_looks_empty(base, int(pt[0]), int(pt[1]))
 
         # 1) Ponto marcado na GUI (grama vazia — evita taberna/missões)
-        w, h = ctx.size()
         marked = marked_empty_click_point(ctx.instance_cfg, width=w, height=h)
-        if marked is not None:
+        if marked is not None and _safe(marked):
             ctx.tap_xy(
                 marked[0],
                 marked[1],
@@ -369,26 +468,20 @@ class TrainTask(BaseTask):
                 ignore_hud_guard=True,
             )
             ctx.wait(0.35)
-            shot = ctx.shot(refresh=True)
-            if not _still_selected(shot):
-                return
-            # Se ainda selecionado, tenta de novo o mesmo ponto
-            ctx.tap_xy(
-                marked[0],
-                marked[1],
-                "desmarcar retry",
-                ignore_hud_guard=True,
-            )
-            ctx.wait(0.30)
             return
+        if marked is not None:
+            ctx.log(
+                "desmarcar: ponto vazio marcado caiu em prédio/UI — não clico nele."
+            )
 
-        # 2) Fallback genérico (pode acertar taberna se a cidade for apertada)
+        # 2) Fallback genérico (só clica se o patch parecer vazio)
         for nx, ny in ((0.82, 0.55), (0.78, 0.48), (0.85, 0.62)):
-            ctx.tap_ratio(nx, ny, "desmarcar campo", ignore_hud_guard=True)
+            pt = (int(w * nx), int(h * ny))
+            if not _safe(pt):
+                continue
+            ctx.tap_xy(pt[0], pt[1], "desmarcar campo", ignore_hud_guard=True)
             ctx.wait(0.28)
-            shot = ctx.shot(refresh=True)
-            if not _still_selected(shot):
-                return
+            return
         ctx.wait(0.15)
 
     def _open_train_panel(

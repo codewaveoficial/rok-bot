@@ -229,6 +229,8 @@ def read_text(
     psm: int = 6,
     max_width: int = 1100,
     normalize: bool = True,
+    scale: float = 1.0,
+    otsu: bool = True,
 ) -> str:
     """OCR livre de uma ROI (lista de textos, não só botões azuis).
 
@@ -252,10 +254,21 @@ def read_text(
     if region.size == 0:
         return ""
     gray = cv2.cvtColor(region, cv2.COLOR_RGB2GRAY)
+    # Miniaturas/botões pequenos (ex.: "Ir" 100x40) só são lidos pelo OCR
+    # depois de ampliados; scale=2 é o ajuste validado nos painéis reais.
+    if abs(float(scale) - 1.0) > 1e-6:
+        gray = cv2.resize(
+            gray,
+            None,
+            fx=float(scale),
+            fy=float(scale),
+            interpolation=cv2.INTER_CUBIC,
+        )
     if gray.shape[1] > max_width:
         scale = max_width / float(gray.shape[1])
         gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-    gray = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+    if otsu:
+        gray = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
     try:
         with _OCR_LOCK:
             text = pytesseract.image_to_string(

@@ -18,6 +18,7 @@ FILES = [
     "RoKBot.exe",
     "COMECE_AQUI.txt",
     "README.md",
+    "docs/PLANO_MODULOS.md",
     "LICENSE",
     "config.example.json",
 ]

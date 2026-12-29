@@ -90,6 +90,7 @@ def _exercise() -> None:
             "Treino",
             "Construções",
             "Coletas",
+            "Hibernação",
             "Configuração",
         ]
         tab_names = getattr(tabs, "_tab_dict", None) or {}
@@ -104,6 +105,11 @@ def _exercise() -> None:
         app.update_idletasks()
         _check(bool(app.start_all_btn.winfo_ismapped()), "Central: botão Iniciar todas visível")
         _check(bool(app.rec_btn.winfo_ismapped()), "Central: Ativar recomendados visível")
+        order_text = app.order_hint.cget("text") if hasattr(app, "order_hint") else ""
+        _check(
+            "Ordem ativa:" in order_text and "Verificação/captcha" in order_text,
+            f"Central: ordem ativa visível ({order_text[:80]})",
+        )
         cards = list(getattr(app, "_module_cards", []))
         mf = getattr(app, "_modules_frame", None)
         if cards and mf is not None:
@@ -131,16 +137,26 @@ def _exercise() -> None:
             if page is not None:
                 _check(bool(page.winfo_ismapped()), f"aba {name} abre")
 
-        # Coletas: recursos + hibernação precisam aparecer SEM rolar.
+        # Coletas: 5 filas (recurso + nível) precisam aparecer SEM rolar.
         tabs.set("Coletas")
         app.update_idletasks()
-        _check(len(app.gather_rows) == 4, "Coletas: 4 recursos")
+        _check(len(app.gather_rows) == 5, "Coletas: 5 filas")
+        _check(
+            all("resource_menu" in r for r in app.gather_rows),
+            "Coletas: cada fila tem seletor de recurso",
+        )
         _check(bool(app.gather_status.winfo_ismapped()), "Coletas: status visível")
         _on_screen(app.gather_status, what="Coletas: status")
-        _on_screen(app.gather_rows[0]["lvl_menu"], what="Coletas: nível da Comida")
-        _on_screen(app.gather_rows[3]["lvl_menu"], what="Coletas: nível do Ouro")
-        _on_screen(app.hibernate_entry, what="Coletas: campo de hibernação")
-        _on_screen(app.hibernate_hint, what="Coletas: dica de hibernação")
+        _on_screen(app.gather_rows[0]["resource_menu"], what="Coletas: recurso da Fila 1")
+        _on_screen(app.gather_rows[4]["lvl_menu"], what="Coletas: nível da Fila 5")
+
+        # Hibernação: aba própria com faixa mín–máx visível sem rolar.
+        tabs.set("Hibernação")
+        app.update_idletasks()
+        _check(bool(app.hibernate_entry.winfo_ismapped()), "Hibernação: campo mínimo visível")
+        _on_screen(app.hibernate_entry, what="Hibernação: mínimo")
+        _on_screen(app.hibernate_max_entry, what="Hibernação: máximo")
+        _on_screen(app.hibernate_hint, what="Hibernação: dica")
 
         # Barra de farm: troca de farm pelo menu do topo.
         vals = list(app.farm_menu.cget("values"))
@@ -162,12 +178,18 @@ def _exercise() -> None:
             app.update_idletasks()
             _check(app.selected_name.get() == before, f"voltou para a farm {before}")
 
-        # Hibernação continua editável na nova aba.
-        app.hibernate_minutes.set("7")
+        # Hibernação continua editável na nova aba (faixa 5–10).
+        app.hibernate_minutes.set("5")
+        app.hibernate_max_minutes.set("10")
         app._on_hibernate_focus_out()
         cfg = json.loads(_TMP_CFG.read_text(encoding="utf-8"))
-        _check(cfg.get("gather_hibernate_minutes") == 7.0, "hibernação 7 min salva na cópia")
+        _check(
+            cfg.get("gather_hibernate_minutes") == 5.0
+            and cfg.get("gather_hibernate_max_minutes") == 10.0,
+            "hibernação 5–10 min salva na cópia",
+        )
         app.hibernate_minutes.set("10")
+        app.hibernate_max_minutes.set("10")
         app._on_hibernate_focus_out()
     except BaseException:
         errors.append(traceback.format_exc())

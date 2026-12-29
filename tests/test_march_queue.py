@@ -1,21 +1,35 @@
-"""Coleta: não reenviar filas de recursos que já estão em coleta.
+"""Coleta: ler a lista "Tropas" e não reenviar filas já ativas.
 
-O bot lê a lista "Tropas" (widget de marchas no canto superior direito) e vê
-se há status "Coleta" / "A caminho de coletar". Enquanto houver coleta ativa,
-o GatherTask não envia novas filas.
+O bot abre o painel "Tropas", identifica o que já está coletando POR RECURSO
+(barras verdes + miniaturas; "a caminho" pelo texto do alvo) e só então
+decide: envia as filas que faltam, ou espera se todas as filas marcadas já
+estiverem ativas. Aqui ficam os detectores de widget/painel/barras e o
+comportamento de ``_active_gathers`` (compat: True/False/None).
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import cv2
 import numpy as np
 
-from src.tasks.gather import GatherTask
+from src.tasks.gather import ActiveGathersInfo, GatherTask
 from src.vision.gather_ui import (
     MARCH_QUEUE_TOGGLE_ROI,
     find_march_queue_toggle,
+    troops_panel_gather_bar_boxes,
     troops_panel_gather_bars,
     troops_panel_open,
 )
+
+FIX = Path(__file__).resolve().parent / "fixtures"
+
+
+def _fixture(name: str) -> np.ndarray:
+    img = cv2.imread(str(FIX / name), cv2.IMREAD_COLOR)
+    assert img is not None, f"fixture ausente: {name}"
+    return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
 
 
 def _blank() -> np.ndarray:
@@ -31,8 +45,6 @@ def _with_widget() -> np.ndarray:
 
 def _with_sky() -> np.ndarray:
     """Céu azul grande no canto superior direito (como na tela de login)."""
-    from src.vision.gather_ui import MARCH_QUEUE_TOGGLE_ROI
-
     shot = _blank()
     x0 = int(1280 * MARCH_QUEUE_TOGGLE_ROI[0])
     y0 = int(720 * MARCH_QUEUE_TOGGLE_ROI[1])
@@ -68,17 +80,18 @@ def _with_troops_panel(bars: bool = False) -> np.ndarray:
 
 
 class _Ctx:
-    """Contexto mínimo: cidade → painel Tropas → fechado (back)."""
+    """Contexto mínimo: widget → painel Tropas → fechado (back)."""
 
     def __init__(
         self,
         initial: np.ndarray,
         closed: np.ndarray | None = None,
         *,
+        panel: np.ndarray | None = None,
         bars: bool = False,
     ) -> None:
         self.initial = initial
-        self.panel = _with_troops_panel(bars=bars)
+        self.panel = panel if panel is not None else _with_troops_panel(bars=bars)
         self.closed = closed if closed is not None else _blank()
         self.state = "idle"
         self.taps: list[tuple[int, int, str]] = []
@@ -118,6 +131,7 @@ class _Ctx:
         return False
 
 
+# --------------------------------------------------------------- detectores
 def test_find_march_queue_toggle_without_widget_returns_none() -> None:
     assert find_march_queue_toggle(_blank()) is None
 
@@ -153,58 +167,70 @@ def test_troops_panel_gather_bars_detects_green_progress_bars() -> None:
     assert troops_panel_gather_bars(_blank()) == 0
 
 
-def test_active_gathers_true_from_green_bars_even_if_ocr_fails(monkeypatch) -> None:
-    """O OCR pode embaralhar 'Coleta' numa linha; as barras verdes confirmam."""
+def test_troops_panel_gather_bar_boxes_real_fixtures() -> None:
+    """Barras reais: 3 linhas coletando, 2 linhas + 1 a caminho, 1 retirada."""
+    three = _fixture("troops_panel_3gathers.jpg")
+    path = _fixture("troops_panel_path_food.jpg")
+    retreat = _fixture("troops_panel_retreat.jpg")
+    boxes = troops_panel_gather_bar_boxes(three)
+    assert len(boxes) == 3
+    assert [box[1] for box in boxes] == [268, 412, 556]
+    assert all(box[2] >= 80 and 10 <= box[3] <= 24 for box in boxes)
+    assert len(troops_panel_gather_bar_boxes(path)) == 2
+    assert troops_panel_gather_bar_boxes(retreat) == []
+
+
+# ------------------------------------------------------- _active_gathers
+def _one_text(monkeypatch, text: str) -> None:
     import src.vision.ocr_buttons as ocr
 
     monkeypatch.setattr(ocr, "ocr_available", lambda: True)
-    monkeypatch.setattr(
-        ocr,
-        "read_text",
-        lambda *a, **k: "guia de movimento de tropas\nunidades 33.053\net, 00:42:53",
+    monkeypatch.setattr(ocr, "read_text", lambda *a, **k: text)
+
+
+def test_active_gathers_true_from_bars_and_thumbnails_even_if_ocr_garbles(
+    monkeypatch,
+) -> None:
+    """OCR pode embaralhar 'Coleta'; barras + miniaturas identificam as linhas."""
+    _one_text(
+        monkeypatch,
+        "guia de movimento de tropas irrestrito\n"
+        "unidades 22.581\nunidades 32.562\nunidades 13.597",
     )
-    ctx = _Ctx(_with_widget(), bars=True)
+    ctx = _Ctx(_with_widget(), panel=_fixture("troops_panel_3gathers.jpg"))
     assert GatherTask()._active_gathers(ctx) is True  # type: ignore[arg-type]
-    assert any("barras de progresso" in m for m in ctx.logs)
+    assert any("3 coleta(s) ativa(s)" in m for m in ctx.logs)
+    assert any("Comida 1, Madeira 1, Pedra 1" in m for m in ctx.logs)
     assert ctx.back_calls >= 1
 
 
 def test_active_gathers_true_when_list_shows_coleta(monkeypatch) -> None:
-    import src.vision.ocr_buttons as ocr
-
-    monkeypatch.setattr(ocr, "ocr_available", lambda: True)
-    monkeypatch.setattr(
-        ocr,
-        "read_text",
-        lambda *a, **k: "guia de movimento de tropas irrestrito\nunidades 19.340\ncoleta 00:54:37",
+    _one_text(
+        monkeypatch,
+        "guia de movimento de tropas irrestrito\n"
+        "unidades 19.340\ncoleta 00:54:37",
     )
-    ctx = _Ctx(_with_widget())
+    ctx = _Ctx(_with_widget(), panel=_fixture("troops_panel_3gathers.jpg"))
     result = GatherTask()._active_gathers(ctx)  # type: ignore[arg-type]
     assert result is True
     assert any("lista de marchas" in lab for _x, _y, lab in ctx.taps)
     assert ctx.back_calls >= 1  # fechou o painel com back
-    assert any("coleta em andamento" in m for m in ctx.logs)
+    assert any("coleta(s) ativa(s)" in m for m in ctx.logs)
 
 
 def test_active_gathers_false_when_only_other_marches(monkeypatch) -> None:
-    import src.vision.ocr_buttons as ocr
-
-    monkeypatch.setattr(ocr, "ocr_available", lambda: True)
-    monkeypatch.setattr(
-        ocr,
-        "read_text",
-        lambda *a, **k: "guia de movimento de tropas\nunidades 19.340\nmarchando 00:02:24",
+    _one_text(
+        monkeypatch,
+        "guia de movimento de tropas irrestrito\n"
+        "unidades 10.605\nbatendo em retirada 00:00:15\nsua cidade",
     )
-    ctx = _Ctx(_with_widget())
+    ctx = _Ctx(_with_widget(), panel=_fixture("troops_panel_retreat.jpg"))
     assert GatherTask()._active_gathers(ctx) is False  # type: ignore[arg-type]
-    assert any("nenhuma coleta em andamento" in m for m in ctx.logs)
+    assert any("nenhuma coleta ativa" in m for m in ctx.logs)
 
 
 def test_active_gathers_none_when_ocr_unreadable(monkeypatch) -> None:
-    import src.vision.ocr_buttons as ocr
-
-    monkeypatch.setattr(ocr, "ocr_available", lambda: True)
-    monkeypatch.setattr(ocr, "read_text", lambda *a, **k: "")
+    _one_text(monkeypatch, "")
     ctx = _Ctx(_with_widget())
     assert GatherTask()._active_gathers(ctx) is None  # type: ignore[arg-type]
     assert ctx.back_calls >= 1  # mesmo sem OCR, fecha o painel
@@ -218,42 +244,45 @@ def test_active_gathers_without_toggle_is_false_and_takes_no_action() -> None:
     assert ctx.back_calls == 0
 
 
-def test_active_gathers_without_ocr_does_not_block(monkeypatch) -> None:
+def test_active_gathers_without_ocr_is_uncertain(monkeypatch) -> None:
+    """Sem OCR não dá para afirmar o que está ativo: não envia às cegas."""
     import src.vision.ocr_buttons as ocr
 
     monkeypatch.setattr(ocr, "ocr_available", lambda: False)
-    ctx = _Ctx(_with_widget())
-    assert GatherTask()._active_gathers(ctx) is False  # type: ignore[arg-type]
+    monkeypatch.setattr(ocr, "read_text", lambda *a, **k: "")
+    ctx = _Ctx(_with_widget(), panel=_fixture("troops_panel_3gathers.jpg"))
+    assert GatherTask()._active_gathers(ctx) is None  # type: ignore[arg-type]
     assert any("OCR indisponível" in m for m in ctx.logs)
 
 
-def test_run_does_not_resend_queues_when_gather_is_active() -> None:
-    """Coleta ativa: garante o mapa, checa a lista e NÃO envia filas."""
+def test_run_does_not_resend_when_all_queues_already_active() -> None:
+    """Coleta ativa cobrindo TODAS as filas marcadas: espera o retorno."""
     task = GatherTask()
-    ctx = _Ctx(_blank())
-    task._active_gathers = lambda c: True  # type: ignore[method-assign]
-    ensured = {"n": 0}
+    ctx = _Ctx(_blank(), panel=_fixture("troops_panel_3gathers.jpg"))
+    task._ensure_on_map = lambda c: True  # type: ignore[method-assign]
+    task._inspect_active_gathers = lambda c: ActiveGathersInfo(  # type: ignore[method-assign]
+        active=True,
+        by_resource={"wood": 1},
+        total=1,
+        bars=1,
+    )
 
     def boom(_ctx):
-        raise AssertionError("não deveria abrir a busca nem enviar filas com coleta ativa")
+        raise AssertionError("não deveria abrir a busca com a fila já ativa")
 
-    def fake_ensure(c):
-        ensured["n"] += 1
-        return True
-
-    task._ensure_on_map = fake_ensure  # type: ignore[method-assign]
     task._open_search = boom  # type: ignore[method-assign]
     assert task.run(np.zeros((720, 1280, 3), dtype=np.uint8), ctx) is False  # type: ignore[arg-type]
     assert task.skipped_reason == "active_gathers"
-    assert ensured["n"] == 1  # o mapa é confirmado antes de tocar no widget
-    assert any("aguardando o retorno" in m for m in ctx.logs)
+    assert any("todas as 1 fila(s) marcada(s) já estão coletando" in m for m in ctx.logs)
 
 
 def test_run_does_not_send_when_active_gathers_uncertain() -> None:
     """Incerteza na lista de marchas: fica no mapa, mas não envia filas."""
     task = GatherTask()
-    ctx = _Ctx(_blank())
-    task._active_gathers = lambda c: None  # type: ignore[method-assign]
+    ctx = _Ctx(_blank(), panel=_fixture("troops_panel_3gathers.jpg"))
+    task._inspect_active_gathers = lambda c: ActiveGathersInfo(  # type: ignore[method-assign]
+        active=None, total=1, unknown=1
+    )
 
     def boom(_ctx):
         raise AssertionError("não deveria abrir a busca com coleta incerta")
@@ -262,13 +291,15 @@ def test_run_does_not_send_when_active_gathers_uncertain() -> None:
     task._open_search = boom  # type: ignore[method-assign]
     assert task.run(np.zeros((720, 1280, 3), dtype=np.uint8), ctx) is False  # type: ignore[arg-type]
     assert task.skipped_reason == "uncertain"
-    assert any("não confirmei se há coleta ativa" in m for m in ctx.logs)
+    assert any("não confirmei a lista de marchas" in m for m in ctx.logs)
 
 
 def test_run_proceeds_when_no_active_gather() -> None:
     task = GatherTask()
     ctx = _Ctx(_blank())
-    task._active_gathers = lambda c: False  # type: ignore[method-assign]
+    task._inspect_active_gathers = lambda c: ActiveGathersInfo(  # type: ignore[method-assign]
+        active=False
+    )
     calls = {"ensure": 0}
 
     def fake_ensure(c):

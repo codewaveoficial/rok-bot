@@ -4,11 +4,13 @@ Fluxo de cada rodada (uma visita por instância habilitada):
 
 1. Abre a instância no LDPlayer (se ainda estiver fechada) e espera o ADB/boot.
 2. Abre o Rise of Kingdoms e, se aparecer "Toque para Iniciar", toca para entrar.
-3. Roda o worker da instância em modo ``--once`` (uma rodada; encerra ao ficar
-   IDLE ou ao concluir a coleta/hibernação).
+3. Roda o worker da instância em modo ``--once``: um ciclo completo
+   (ajuda → coleta cidade → treino → demais módulos → coleta). Ao fim do
+   ciclo (ou da coleta), o worker encerra.
 4. Fecha a instância (``ldconsole quit``) e passa para a próxima.
-5. Depois de todas, espera a pausa configurada (``gather_hibernate_minutes``)
-   com os emuladores fechados e recomeça a rodada.
+5. Depois de todas, sorteia um tempo entre ``gather_hibernate_minutes`` e
+   ``gather_hibernate_max_minutes``, espera com os emuladores fechados e
+   recomeça a rodada.
 
 Assim só existe um emulador aberto por vez, reduzindo carga e conflitos.
 """
@@ -30,6 +32,7 @@ from src.adb.ldplayer import (
     quit_instance,
 )
 from src.proc import hidden_kwargs
+from src.engine.hibernation import hibernate_range, pick_hibernate_minutes
 from src.vision.screens import (
     find_login_start,
     is_login_screen,
@@ -369,6 +372,7 @@ def wait_pause(
     log: LogFn,
     *,
     minutes: float | None = None,
+    range_text: str = "",
 ) -> None:
     """Pausa entre rodadas (emuladores já fechados), interrompível."""
     if seconds <= 0 or stop_event.is_set():
@@ -378,7 +382,7 @@ def wait_pause(
     log(
         "app",
         "Todas as instâncias concluídas. Hibernando por "
-        f"{label} com os emuladores fechados (retomo às {resume}).",
+        f"{label}{range_text} com os emuladores fechados (retomo às {resume}).",
     )
     end = time.monotonic() + seconds
     while not stop_event.is_set() and time.monotonic() < end:
@@ -405,15 +409,20 @@ def run_sequential_rounds(
     ``deadline``: instante time.time() para encerrar (None = sem limite).
     Retorna o número de rodadas iniciadas.
     """
+    pause_override: float | None
     try:
-        pause = (
-            float(pause_minutes)
+        pause_override = (
+            max(0.0, min(720.0, float(pause_minutes)))
             if pause_minutes is not None
-            else float(config.get("gather_hibernate_minutes", 0.0) or 0.0)
+            else None
         )
     except (TypeError, ValueError):
-        pause = 0.0
-    pause = max(0.0, min(720.0, pause))
+        pause_override = None
+    if pause_override is not None:
+        lo = hi = pause_override
+    else:
+        lo, hi = hibernate_range(config)
+    range_text = f" (sorteio {lo:g}–{hi:g} min)" if hi > lo else ""
     try:
         visit_timeout = float(config.get("sequential_visit_timeout_s", 600) or 600)
     except (TypeError, ValueError):
@@ -459,10 +468,21 @@ def run_sequential_rounds(
             break
         if deadline is not None and time.time() >= deadline:
             break
+        pause = (
+            pause_override
+            if pause_override is not None
+            else pick_hibernate_minutes(config)
+        )
         if pause > 0:
             wait_s = pause * 60.0
             if deadline is not None:
                 wait_s = min(wait_s, max(0.0, deadline - time.time()))
             if wait_s > 0:
-                wait_pause(wait_s, stop_event, log, minutes=pause)
+                wait_pause(
+                    wait_s,
+                    stop_event,
+                    log,
+                    minutes=pause,
+                    range_text=range_text,
+                )
     return rounds

@@ -29,7 +29,10 @@ class BotModule:
     prereq: str = ""
 
 
-# Ordem = prioridade no ciclo (sempre → cidade → mapa)
+# Ordem = ordem de execução no ciclo (ver src/engine/sequence.py):
+# segurança → cidade (ajuda → coleta → treino → hospital → missões → VIP/taverna
+# → construções → pesquisa) → mapa (escoteiros → bárbaros → coleta).
+# O captcha é sempre ativo e não tem cartão (não é um módulo desligável).
 MODULES: tuple[BotModule, ...] = (
     BotModule(
         "popups",
@@ -41,22 +44,10 @@ MODULES: tuple[BotModule, ...] = (
         "pronto",
         "Templates close/confirm ajudam; detector de X por forma",
     ),
-    BotModule("heal", "Hospital", "heal", "city", False, "Cura tropas feridas", "parcial",
-              "Templates heal/hospital_wounded"),
+    BotModule("alliance", "Aliança", "alliance", "city", False, "Ajuda da aliança (1 toque ajuda todos)",
+              "pronto", "Nenhum"),
     BotModule("city_collect", "Coleta cidade", "city_collect", "city", False,
               "Coleta bolhas de recurso na cidade", "pronto", "Nenhum"),
-    BotModule(
-        "upgrade",
-        "Construções",
-        "upgrade",
-        "city",
-        True,
-        "Sobe prédios — marca e roda COM zoom",
-        "parcial",
-        "Marcar Prefeitura; template upgrade opcional",
-    ),
-    BotModule("research", "Pesquisa", "research", "city", True, "Pesquisa na Academia",
-              "parcial", "Marcar Academia; template research"),
     BotModule(
         "train",
         "Treino",
@@ -67,22 +58,24 @@ MODULES: tuple[BotModule, ...] = (
         "pronto",
         "Marcar os 4 campos + lugar vazio",
     ),
+    BotModule("heal", "Hospital", "heal", "city", False, "Cura tropas feridas", "parcial",
+              "Templates heal/hospital_wounded ou marcar Hospital"),
     BotModule("quests", "Missões", "quests", "city", False, "Coleta recompensas de missões",
               "parcial", "Templates quest/daily_quest"),
     BotModule("vip_tavern", "VIP / Taverna", "vip_tavern", "city", False,
               "Baú do VIP e taverna", "parcial", "Templates vip_chest/tavern_*"),
-    BotModule("alliance", "Aliança", "alliance", "city", False, "Ajuda da aliança (1 toque ajuda todos)",
-              "pronto", "Nenhum"),
     BotModule(
-        "gather",
-        "Coletas",
-        "gather",
-        "map",
-        False,
-        "Coleta no mapa — sem zoom de cidade",
-        "pronto",
-        "Filas na aba Coletas + templates de busca",
+        "upgrade",
+        "Construções",
+        "upgrade",
+        "city",
+        True,
+        "Rush da Prefeitura pelo planner (só pré-requisitos; sem gemas/speedups)",
+        "parcial",
+        "Marcar Prefeitura + nível atual; OCR; ver docs/PLANO_MODULOS.md",
     ),
+    BotModule("research", "Pesquisa", "research", "city", True, "Pesquisa na Academia",
+              "incompleto", "Marcar Academia; template research; corrigir gate/fluxo"),
     BotModule("scout", "Escoteiros", "scout", "map", False, "Envia escoteiros",
               "incompleto", "Templates scout/explore + marcar campo"),
     BotModule(
@@ -94,6 +87,16 @@ MODULES: tuple[BotModule, ...] = (
         "Ataca bárbaros no mapa — nível pelos botões −/+",
         "parcial",
         "Sem template (visão); template search_barbarian melhora a aba",
+    ),
+    BotModule(
+        "gather",
+        "Coletas",
+        "gather",
+        "map",
+        False,
+        "Coleta no mapa — sem zoom de cidade",
+        "pronto",
+        "Filas na aba Coletas + templates de busca",
     ),
 )
 

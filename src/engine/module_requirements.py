@@ -2,8 +2,8 @@
 
 Serve duas frentes:
 
-* CLI ``python -m src.cli --module <nome>``: mostra ✔/⚠/✖ do que falta antes de
-  executar o módulo uma vez (calibração, template, config).
+* CLI ``python -m src.cli --plan [instância]``: mostra a ordem do ciclo e
+  ✔/⚠/✖ do que falta em cada módulo ativo (calibração, template, config).
 * GUI: o painel "Pronto para rodar" usa a mesma ideia para os módulos ativos.
 
 Tudo aqui é puro (sem ADB, sem tela), então dá para testar de verdade.
@@ -20,7 +20,10 @@ OK = "ok"
 WARN = "warn"
 ERR = "err"
 
-_TRAIN_FIELDS = ("barracks", "archery", "stable", "siege")
+# Chaves reais de `building_points` (as mesmas de gui.TRAIN_BUILDINGS e de
+# src/vision/train_ui.TRAIN_BUILDINGS). Antes estavam archery/stable/siege e
+# a prontidão nunca via os campos marcados em leidian0.
+_TRAIN_FIELDS = ("barracks", "archery_range", "stable", "siege_workshop")
 
 
 @dataclass(frozen=True)
@@ -56,6 +59,20 @@ def _points(instance_cfg: dict[str, Any] | None) -> dict[str, Any]:
             if isinstance(pts, dict) and pts:
                 return dict(pts)
     pts = cfg.get("building_points")
+    return dict(pts) if isinstance(pts, dict) else {}
+
+
+def _ui_points(instance_cfg: dict[str, Any] | None) -> dict[str, Any]:
+    """Pontos de UI (`ui_points`), ex.: ``empty_click`` do Treino."""
+    cfg = instance_cfg or {}
+    chars = cfg.get("characters") or []
+    active = cfg.get("active_character_id")
+    for char in chars:
+        if char.get("id") == active:
+            pts = char.get("ui_points")
+            if isinstance(pts, dict) and pts:
+                return dict(pts)
+    pts = cfg.get("ui_points")
     return dict(pts) if isinstance(pts, dict) else {}
 
 
@@ -141,21 +158,25 @@ def module_requirements(
         return reqs
 
     if task_name == "train":
+        ui_points = _ui_points(icfg)
         marked = sum(1 for f in _TRAIN_FIELDS if _point_ok(points.get(f)))
-        tmpl = all(has_template(f"train_menu_{f}") for f in _TRAIN_FIELDS)
+        empty = _point_ok(ui_points.get("empty_click"))
         reqs = [
             Requirement(
-                OK if (marked or tmpl) else ERR,
+                # `TrainTask.can_run` exige ao menos 1 campo marcado (o ícone
+                # train_menu_* só aparece depois de tocar o prédio; os
+                # templates existirem não basta). O ideal são os 4.
+                OK if marked > 0 else ERR,
                 "Campos de treino",
                 f"{marked}/4 campos marcados."
                 if marked
-                else ("Templates train_menu_* completos." if tmpl else "Marque os 4 campos na aba Treino."),
+                else "Marque os 4 campos na aba Treino (ao menos 1 é obrigatório).",
             ),
             Requirement(
-                OK if _point_ok(points.get("empty_click")) else WARN,
+                OK if empty else WARN,
                 "Lugar vazio (desmarcar)",
                 "Marcado."
-                if _point_ok(points.get("empty_click"))
+                if empty
                 else "Não marcado — o bot pode deixar um prédio selecionado.",
             ),
             Requirement(
@@ -173,6 +194,23 @@ def module_requirements(
         return reqs
 
     if task_name == "upgrade":
+        try:
+            ch = int(icfg.get("city_hall", 1) or 1)
+        except (TypeError, ValueError):
+            ch = 0
+        try:
+            from src.planner.city_hall import rush_chain
+
+            chain = rush_chain(ch) if 1 <= ch <= 25 else []
+        except Exception:
+            chain = []
+        try:
+            from src.vision.ocr_buttons import ocr_available
+
+            ocr_ok = ocr_available()
+        except Exception:
+            ocr_ok = False
+        target = chain[-1] if chain else None
         return [
             Requirement(
                 OK if "city_hall" in points else ERR,
@@ -180,7 +218,31 @@ def module_requirements(
                 "Ponto salvo."
                 if "city_hall" in points
                 else "Marque a Prefeitura na aba Construções.",
-            )
+            ),
+            Requirement(
+                OK if target is not None else ERR,
+                "Planner da Prefeitura",
+                (
+                    f"Nível salvo {ch} → próxima Prefeitura nv.{target.level}; "
+                    "pré-requisitos: "
+                    + (
+                        ", ".join(
+                            f"{p.building} nv.{p.level}" for p in chain[:-1]
+                        )
+                        or "nenhum"
+                    )
+                    + "."
+                )
+                if target is not None
+                else f"Sem alvo para city_hall={ch} (use 1–25 ou atualize o nível).",
+            ),
+            Requirement(
+                OK if ocr_ok else ERR,
+                "OCR (Tesseract)",
+                "Disponível — o MVP é fail-closed e exige OCR."
+                if ocr_ok
+                else "Indisponível: instale o Tesseract (o Construções não clica sem OCR).",
+            ),
         ]
 
     if task_name == "research":

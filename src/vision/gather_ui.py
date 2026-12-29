@@ -65,8 +65,11 @@ def find_search_buscar(
     import numpy as np
 
     h, w = shot.shape[:2]
-    x0, y0 = int(w * 0.28), int(h * 0.48)
-    x1, y1 = int(w * 0.72), int(h * 0.86)
+    # Faixa do botão BUSCAR real (~y 0.64–0.71). A faixa antiga (0.48–0.86)
+    # pegava azuis do chat/mapa em y≈561 (0.779) — no card do nó/mapa o
+    # detector "via" um BUSCAR que não existia e achava o painel aberto.
+    x0, y0 = int(w * 0.28), int(h * 0.58)
+    x1, y1 = int(w * 0.72), int(h * 0.76)
     region = shot[y0:y1, x0:x1]
     if region.size == 0:
         return None
@@ -113,7 +116,7 @@ def find_search_buscar(
     # saía do roteiro (abria "Novas tropas" e não achava mais o REUNIR).
     if not (0.38 * w <= best[0] <= 0.62 * w):
         return None
-    if not (0.48 * h <= best[1] <= 0.86 * h):
+    if not (0.58 * h <= best[1] <= 0.76 * h):
         return None
     return best
 
@@ -179,9 +182,13 @@ def _search_level_slider_visible(shot) -> bool:
     g = region[:, :, 1].astype(np.int16)
     b = region[:, :, 2].astype(np.int16)
     green = (g > 130) & (g > r + 15) & (g > b + 15) & (r < 180)
-    # Painel claro atrás do slider
+    # Painel claro atrás do slider. O card do nó (com REUNIR) também tem uma
+    # área branca e mapa verde ao redor, mas cobre só ~0,32 da região; o painel
+    # de busca real é ~0,60. O limiar antigo (0,08) dava positivo em quase
+    # qualquer tela e fazia o bot achar que o painel continuava aberto após o
+    # BUSCAR — reclicando BUSCAR e fechando o card do nó.
     light = (r > 175) & (g > 170) & (b > 160)
-    return float(green.mean()) > 0.012 and float(light.mean()) > 0.08
+    return float(green.mean()) > 0.012 and float(light.mean()) > 0.45
 
 
 def looks_like_search_panel(shot) -> bool:
@@ -199,10 +206,12 @@ def looks_like_search_panel(shot) -> bool:
 def is_search_panel_really_open(shot, matcher=None) -> bool:
     """Confirmação forte: evita falso positivo no mapa após BUSCAR.
 
-    Exige template search_buscar bom no centro OU (BUSCAR cor + −/+).
+    Exige template search_buscar bom (em qualquer posição — o painel segue o
+    recurso selecionado; Ouro fica à direita, ~0,80w) OU (BUSCAR cor + −/+).
     """
     h, w = shot.shape[:2]
-    # 1) Template bem no meio do painel
+    # 1) Template do BUSCAR: específico (>=0,99 no painel real; <=0,56 em
+    # cards/mapa), então pode procurar na tela toda sem confundir com REUNIR.
     if matcher is not None and getattr(matcher, "has_template", lambda _n: False)(
         "search_buscar"
     ):
@@ -211,10 +220,12 @@ def is_search_panel_really_open(shot, matcher=None) -> bool:
             "search_buscar",
             threshold=0.78,
             allow_small=True,
-            near=(int(w * 0.50), int(h * 0.68)),
-            search_radius=160,
         )
-        if m is not None and 0.32 * w <= m.center[0] <= 0.68 * w:
+        if (
+            m is not None
+            and 0.06 * w <= m.center[0] <= 0.94 * w
+            and 0.45 * h <= m.center[1] <= 0.90 * h
+        ):
             return True
 
     buscar = find_search_buscar(shot)
@@ -565,6 +576,290 @@ def troops_panel_gather_bars(shot) -> int:
     mask = (g > 110) & (g > r + 30) & (b < 80)
     rows = mask.sum(axis=1)
     return int((rows >= 20).sum())
+
+
+# ---------------------------------------------------------------------------
+# Identificação das marchas de coleta por recurso
+#
+# Cada linha "Coleta mm:ss" tem:
+#   - barra verde de progresso à direita  → dá a LINHA (e o y);
+#   - miniatura do nó à esquerda          → dá o RECURSO
+#     (fazenda/comida, toras/madeira, pedreira/pedra, mina/ouro).
+# As linhas "A caminho de coletar" ainda não têm barra: o recurso vem do texto
+# do alvo ("Nv. 2 Terra de Cultivo"). É isso que permite, havendo uma coleta
+# ativa, enviar apenas as filas que faltam em vez de pular todas.
+# ---------------------------------------------------------------------------
+TROOPS_THUMB_ROI = (0.125, 0.25, 0.28, 0.88)
+# A miniatura do nó muda com o tema/era da conta ("Idade do Aço" = nós
+# azulados; "Idade das Trevas" = tan/ruínas). Guardamos variantes por
+# recurso; o classificador usa a de maior score.
+TROOPS_RESOURCE_TEMPLATES: dict[str, tuple[str, ...]] = {
+    "food": ("troops_food", "troops_food_dark"),
+    # Madeira tem DUAS artes no tema Trevas (ambas observadas em nv.2):
+    # a original (17:10) e uma variante ligeiramente maior/deslocada (19:02).
+    # Sem a segunda, a linha ficava "não reconhecida" (score 0.671) e o bot
+    # (corretamente) não enviava filas.
+    "wood": ("troops_wood", "troops_wood_dark", "troops_wood_dark2"),
+    "stone": ("troops_stone", "troops_stone_dark"),
+    "gold": ("troops_gold",),
+}
+TROOPS_THUMB_THRESHOLD = 0.80
+# Faixa vertical da miniatura em relação à barra verde da mesma linha.
+# Medido nas capturas reais: barras em y≈268/412/556; miniatura ~72–94 px
+# acima do topo da barra e termina pouco depois do topo dela.
+TROOPS_THUMB_ABOVE_BAR = 100
+TROOPS_THUMB_BELOW_BAR = 34
+
+# Nomes dos nós de recurso no texto do alvo ("Nv. 2 Terra de Cultivo").
+TROOPS_TARGET_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "food": ("terra de cultivo", "cultivo", "farmland"),
+    "wood": ("campo madeireiro", "madeireiro", "lumber mill"),
+    "stone": ("deposito de pedra", "pedra", "stone deposit"),
+    "gold": ("deposito de ouro", "mina de ouro", "ouro", "gold deposit"),
+}
+
+_TROOPS_TEMPLATE_CACHE: dict[str, Any] = {}
+
+
+def troops_panel_gather_bar_boxes(shot) -> list[tuple[int, int, int, int]]:
+    """Caixas (x, y, w, h) das barras verdes de progresso no painel "Tropas".
+
+    Cada marcha "Coleta mm:ss" tem uma barra; a quantidade de barras é o
+    número de linhas coletando. Diferente de ``troops_panel_gather_bars``
+    (que conta linhas de pixels e serve só para "há coleta?"), aqui cada
+    barra é um blob conectado e vira uma linha identificável.
+    """
+    import cv2
+    import numpy as np
+
+    h, w = shot.shape[:2]
+    x0 = int(w * TROOPS_PANEL_BARS_ROI[0])
+    y0 = int(h * TROOPS_PANEL_BARS_ROI[1])
+    x1 = int(w * TROOPS_PANEL_BARS_ROI[2])
+    y1 = int(h * TROOPS_PANEL_BARS_ROI[3])
+    region = shot[y0:y1, x0:x1]
+    if region.size == 0:
+        return []
+    r = region[:, :, 0].astype(np.int16)
+    g = region[:, :, 1].astype(np.int16)
+    b = region[:, :, 2].astype(np.int16)
+    # Limiar mais folgado que o de ``troops_panel_gather_bars``: no começo de
+    # uma coleta longa (ex.: Ouro ~2 h) a barra verde é só um sliver de
+    # 7–11 px de largura. A ROI das barras é apenas painel azul + preenchimento
+    # verde, então não há outro verde para confundir.
+    mask = ((g > 95) & (g > r + 20) & (b < 90)).astype(np.uint8)
+    n, _labels, stats, _cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    boxes: list[tuple[int, int, int, int]] = []
+    for i in range(1, n):
+        bx = int(stats[i, cv2.CC_STAT_LEFT]) + x0
+        by = int(stats[i, cv2.CC_STAT_TOP]) + y0
+        bw = int(stats[i, cv2.CC_STAT_WIDTH])
+        bh = int(stats[i, cv2.CC_STAT_HEIGHT])
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        # A barra real tem ~18 px de altura (sliver no início: ~7–11 x 17).
+        # Pontinhos verdes de 3x6 (texto/ícone/borda) não são barra: exigir
+        # altura e área de barra evita contar a MESMA linha várias vezes
+        # (bug ao vivo: 2 marchas viravam 5 linhas → Madeira 4).
+        if area < 40 or bw < 2 or bh < 12 or bh > 30:
+            continue
+        boxes.append((bx, by, bw, bh))
+    boxes.sort(key=lambda box: (box[1], box[0]))
+    # Agrupa por linha: blobs com o mesmo y (ex.: barra cheia + fragmentos
+    # verdes do texto) valem UMA linha. Mantém o maior blob (a barra).
+    rows: list[tuple[int, int, int, int]] = []
+    for bx, by, bw, bh in boxes:
+        cy = by + bh / 2.0
+        if rows:
+            ry = rows[-1][1] + rows[-1][3] / 2.0
+            if abs(cy - ry) <= 50.0:
+                if bw * bh > rows[-1][2] * rows[-1][3]:
+                    rows[-1] = (bx, by, bw, bh)
+                continue
+        rows.append((bx, by, bw, bh))
+    return rows
+
+
+def troops_panel_gather_bar_count(shot) -> int:
+    """Quantas marchas "Coleta" (barras verdes) aparecem no painel."""
+    return len(troops_panel_gather_bar_boxes(shot))
+
+
+def _troops_resource_templates() -> dict[str, list[Any]]:
+    """Carrega (e cacheia) as miniaturas de recurso do painel "Tropas".
+
+    Cada recurso pode ter mais de uma variante (tema/era).
+    """
+    import cv2
+
+    from src.paths import ASSETS
+
+    out: dict[str, list[Any]] = {}
+    for resource, names in TROOPS_RESOURCE_TEMPLATES.items():
+        tpls: list[Any] = []
+        for name in names:
+            if name not in _TROOPS_TEMPLATE_CACHE:
+                path = ASSETS / "pt" / f"{name}.png"
+                if not path.is_file():
+                    # Sem o asset: a linha fica "não identificada", sem poluir
+                    # o console com o aviso do OpenCV.
+                    _TROOPS_TEMPLATE_CACHE[name] = None
+                else:
+                    img = cv2.imread(str(path), cv2.IMREAD_COLOR)
+                    _TROOPS_TEMPLATE_CACHE[name] = (
+                        cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+                        if img is not None
+                        else None
+                    )
+            tpl = _TROOPS_TEMPLATE_CACHE[name]
+            if tpl is not None:
+                tpls.append(tpl)
+        if tpls:
+            out[resource] = tpls
+    return out
+
+
+def _resource_target_counts(text: str) -> dict[str, int]:
+    """Conta ocorrências de nomes de recurso no texto do alvo (OCR)."""
+    import re
+
+    normalized = text or ""
+    counts: dict[str, int] = {}
+    for resource, words in TROOPS_TARGET_KEYWORDS.items():
+        # Alternativas mais longas primeiro: "deposito de pedra" antes de
+        # "pedra" para não contar a mesma ocorrência duas vezes.
+        pattern = "|".join(
+            re.escape(word) for word in sorted(words, key=len, reverse=True)
+        )
+        counts[resource] = len(re.findall(pattern, normalized))
+    return counts
+
+
+def _troops_path_row_hints(text: str) -> int:
+    """"A caminho de coletar": linhas de coleta que ainda não têm barra."""
+    import re
+
+    normalized = text or ""
+    return max(
+        len(re.findall(r"caminho", normalized)),
+        len(re.findall(r"coletar", normalized)),
+    )
+
+
+def _troops_coleta_row_hints(text: str) -> int:
+    """Ocorrências do status "Coleta"/"Coletando" (não "coletar")."""
+    import re
+
+    return len(re.findall(r"\bcoleta(?:ndo)?\b", text or ""))
+
+
+def classify_troops_panel(
+    shot, text: str = "", *, threshold: float = TROOPS_THUMB_THRESHOLD
+) -> dict[str, Any]:
+    """Classifica as marchas de coleta do painel "Tropas" por recurso.
+
+    Retorno (dict):
+      bars         número de linhas "Coleta" (barras verdes);
+      bar_rows     detalhe por linha: recurso reconhecido, score e y;
+      by_resource  contagem de marchas ativas por recurso (coletando + a caminho);
+      path_rows    linhas "A caminho de coletar";
+      unknown      linhas de coleta que não consegui identificar;
+      total        total de marchas de coleta ativas (barras + a caminho).
+
+    ``unknown > 0`` significa que NÃO dá para afirmar quais recursos já estão
+    ativos: o chamador deve agir com cautela (não enviar filas às cegas).
+    """
+    import cv2
+
+    bars = troops_panel_gather_bar_boxes(shot)
+    templates = _troops_resource_templates()
+    h, w = shot.shape[:2]
+    rx0 = int(w * TROOPS_THUMB_ROI[0])
+    rx1 = int(w * TROOPS_THUMB_ROI[2])
+    ry0 = int(h * TROOPS_THUMB_ROI[1])
+    ry1 = int(h * TROOPS_THUMB_ROI[3])
+
+    by_resource = {resource: 0 for resource in GATHER_RESOURCES}
+    rows: list[dict[str, Any]] = []
+    unknown = 0
+    for bx, by, bw, bh in bars:
+        top = max(ry0, by - TROOPS_THUMB_ABOVE_BAR)
+        bottom = min(ry1, by + TROOPS_THUMB_BELOW_BAR)
+        region = shot[top:bottom, rx0:rx1]
+        best_res: str | None = None
+        best_score = -1.0
+        best_at: tuple[int, int] | None = None
+        if region.size:
+            for resource, tpl_list in templates.items():
+                for tpl in tpl_list:
+                    if (
+                        tpl.shape[0] > region.shape[0]
+                        or tpl.shape[1] > region.shape[1]
+                    ):
+                        continue
+                    result = cv2.matchTemplate(region, tpl, cv2.TM_CCOEFF_NORMED)
+                    _min_val, max_val, _min_loc, max_loc = cv2.minMaxLoc(result)
+                    if max_val > best_score:
+                        best_res = resource
+                        best_score = float(max_val)
+                        best_at = (
+                            rx0 + int(max_loc[0]),
+                            top + int(max_loc[1]),
+                        )
+        if best_res is not None and best_score >= threshold:
+            by_resource[best_res] += 1
+            rows.append(
+                {
+                    "kind": "coleta",
+                    "resource": best_res,
+                    "score": round(best_score, 3),
+                    "y": by,
+                    "at": best_at,
+                }
+            )
+        else:
+            unknown += 1
+            rows.append(
+                {
+                    "kind": "coleta",
+                    "resource": None,
+                    "score": round(best_score, 3) if best_score >= 0 else None,
+                    "y": by,
+                    "at": best_at,
+                }
+            )
+
+    targets = _resource_target_counts(text)
+    target_total = sum(targets.values())
+    path_hints = _troops_path_row_hints(text)
+    # O status "caminho"/"coletar" é a contagem confiável de linhas a caminho.
+    # O OCR pode duplicar o NOME do alvo (ex.: "nv. 2 campo madeireiro" lido
+    # duas vezes); usar o total de nomes inflava Madeira para 2 e não pode.
+    path_rows = path_hints if path_hints > 0 else target_total
+    remaining = path_rows
+    for resource, count in targets.items():
+        take = min(count, remaining)
+        if take > 0:
+            by_resource[resource] += take
+            remaining -= take
+    if remaining > 0:
+        # Há linha "a caminho" sem o nome do recurso do alvo reconhecido.
+        unknown += remaining
+    if not bars and _troops_coleta_row_hints(text) and not path_hints:
+        # OCR viu "Coleta" mas as barras verdes não apareceram: sem a linha
+        # não dá para casar a miniatura; conta como não identificado.
+        unknown += _troops_coleta_row_hints(text)
+
+    total = len(bars) + path_rows
+    return {
+        "bars": len(bars),
+        "bar_rows": rows,
+        "by_resource": {r: c for r, c in by_resource.items() if c},
+        "path_rows": path_rows,
+        "targets": {r: c for r, c in targets.items() if c},
+        "unknown": int(unknown),
+        "total": int(total),
+        "text": text or "",
+    }
 
 
 def find_reunir_button(

@@ -55,7 +55,9 @@ DEFAULTS: dict[str, Any] = {
     # Hibernação após a coleta: depois de enviar as marchas e voltar para a
     # cidade, o bot dorme N minutos antes de rodar de novo. 0 = desligado.
     # No modo sequencial é também a pausa entre rodadas (emuladores fechados).
-    "gather_hibernate_minutes": 10.0,
+    # Cada rodada sorteia um tempo entre o mínimo e o máximo (5–10 min padrão).
+    "gather_hibernate_minutes": 5.0,
+    "gather_hibernate_max_minutes": 10.0,
     # Modo sequencial: processa UMA instância por vez (abre o LDPlayer, roda uma
     # rodada, fecha e passa para a próxima). False = modo paralelo antigo.
     "sequential_instances": True,
@@ -155,10 +157,29 @@ def migrate_config(config: dict[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError):
         config["idle_sleep_s"] = 45.0
     try:
-        hib = float(config.get("gather_hibernate_minutes", 10.0) or 0)
+        hib = float(
+            config.get("gather_hibernate_minutes", DEFAULTS["gather_hibernate_minutes"])
+            or 0
+        )
     except (TypeError, ValueError):
-        hib = 10.0
+        hib = float(DEFAULTS["gather_hibernate_minutes"])
     config["gather_hibernate_minutes"] = max(0.0, min(720.0, hib))
+    raw_max = config.get("gather_hibernate_max_minutes")
+    if raw_max is None:
+        hib_max = config["gather_hibernate_minutes"]
+    else:
+        try:
+            hib_max = float(raw_max or 0)
+        except (TypeError, ValueError):
+            hib_max = config["gather_hibernate_minutes"]
+        hib_max = max(0.0, min(720.0, hib_max))
+    if hib_max < config["gather_hibernate_minutes"]:
+        # Faixa invertida: troca para o usuário não ficar com mínimo > máximo.
+        config["gather_hibernate_minutes"], hib_max = (
+            hib_max,
+            config["gather_hibernate_minutes"],
+        )
+    config["gather_hibernate_max_minutes"] = hib_max
     try:
         visit = float(config.get("sequential_visit_timeout_s", 600.0) or 600)
     except (TypeError, ValueError):

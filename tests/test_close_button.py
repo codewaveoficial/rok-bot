@@ -144,6 +144,70 @@ def test_popup_task_runs_on_promo_frame() -> None:
     assert PopupTask().can_run(_promo_frame(), ctx) is True
 
 
+def test_popup_task_does_not_run_on_login_screen() -> None:
+    """Login não é popup: back/X ali poderia sair do jogo."""
+    from pathlib import Path
+
+    import cv2
+
+    from src.tasks.base import TaskContext
+    from src.tasks.popups import PopupTask
+    from src.vision.matcher import TemplateMatcher
+
+    img = cv2.imread(str(Path(__file__).resolve().parent / "fixtures" / "login_pt.jpg"))
+    assert img is not None
+    shot = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    ctx = TaskContext(
+        device=None,  # type: ignore[arg-type]
+        matcher=TemplateMatcher("pt", 0.82),
+        config={},
+        instance_cfg={},
+        log=lambda _msg: None,
+    )
+    assert PopupTask().can_run(shot, ctx) is False
+
+
+def test_promo_back_returns_false_when_popup_persists() -> None:
+    """Popup que não fecha não pode ser reportado como 'ação feita'."""
+    from src.tasks.popups import PopupTask
+
+    class _Dev:
+        def __init__(self, ctx) -> None:
+            self.ctx = ctx
+
+        def back(self) -> str:
+            self.ctx.backs += 1
+            return "ok"
+
+    class _Ctx:
+        def __init__(self) -> None:
+            self.logs: list[str] = []
+            self.backs = 0
+            self.saved = 0
+            self.device = _Dev(self)
+
+        def shot(self, refresh: bool = False):
+            return np.zeros((720, 1280, 3), dtype=np.uint8)
+
+        def log(self, msg: str) -> None:
+            self.logs.append(msg)
+
+        def wait(self, _seconds: float) -> None:
+            pass
+
+        def _looks_like_modal(self, _shot) -> bool:
+            return True
+
+        def save_debug_frame(self, _shot, _name: str) -> None:
+            self.saved += 1
+
+    ctx = _Ctx()
+    assert PopupTask()._close_promo_with_back(ctx, _promo_frame()) is False  # type: ignore[arg-type]
+    assert ctx.backs >= 1
+    assert ctx.saved == 1
+    assert any("continua aberto" in line for line in ctx.logs)
+
+
 def test_corner_x_wins_over_text_x_in_the_middle() -> None:
     img = _promo_frame()
     _draw_x(img, 500, 350, (230, 230, 230), half=20)  # "X" de texto no meio do painel

@@ -107,7 +107,7 @@ def test_sequential_rounds_order_open_run_close_and_pause(monkeypatch) -> None:
     def fake_close(inst, config, log):
         events.append(("close", inst.name))
 
-    def fake_pause(seconds, stop_event, log, *, minutes=None):
+    def fake_pause(seconds, stop_event, log, *, minutes=None, range_text=""):
         events.append(("pause", round(seconds), minutes))
         # depois da pausa, deixa a próxima rodada começar
 
@@ -169,7 +169,7 @@ def test_sequential_prepare_failure_closes_and_continues(monkeypatch) -> None:
     monkeypatch.setattr(
         sequential,
         "wait_pause",
-        lambda seconds, stop_event, log, *, minutes=None: stop.set(),
+        lambda seconds, stop_event, log, *, minutes=None, range_text="": stop.set(),
     )
 
     def fake_worker(inst, only, timeout_s):
@@ -202,7 +202,7 @@ def test_sequential_zero_pause_does_not_wait(monkeypatch) -> None:
     monkeypatch.setattr(
         sequential,
         "wait_pause",
-        lambda seconds, stop_event, log, *, minutes=None: pauses.append(seconds),
+        lambda seconds, stop_event, log, *, minutes=None, range_text="": pauses.append(seconds),
     )
 
     calls = {"n": 0}
@@ -221,3 +221,28 @@ def test_sequential_zero_pause_does_not_wait(monkeypatch) -> None:
     )
     assert rounds == 2
     assert pauses == []
+
+
+def test_sequential_pause_is_drawn_inside_configured_range(monkeypatch) -> None:
+    """Com faixa 5–10, cada pausa é sorteada dentro dela (não fixa em 10)."""
+    insts = [_inst("leidian0", 0)]
+    stop = threading.Event()
+    pauses: list[float] = []
+    monkeypatch.setattr(sequential, "prepare_instance", lambda *a, **k: True)
+    monkeypatch.setattr(sequential, "close_instance", lambda *a, **k: None)
+
+    def fake_pause(seconds, stop_event, log, *, minutes=None, range_text=""):
+        pauses.append(float(minutes or 0.0))
+        stop.set()
+
+    monkeypatch.setattr(sequential, "wait_pause", fake_pause)
+    rounds = sequential.run_sequential_rounds(
+        [(insts[0], None)],
+        {"gather_hibernate_minutes": 5.0, "gather_hibernate_max_minutes": 10.0},
+        log=lambda _i, _m: None,
+        stop_event=stop,
+        run_worker=lambda *a: None,
+    )
+    assert rounds == 1
+    assert len(pauses) == 1
+    assert 5.0 <= pauses[0] <= 10.0

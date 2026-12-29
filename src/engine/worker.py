@@ -15,7 +15,19 @@ from src.engine.characters import (
     ensure_characters,
     next_character,
 )
+from src.engine.hibernation import (
+    hibernate_enabled,
+    hibernate_range,
+    pick_hibernate_minutes,
+)
 from src.engine.modules import module_for_task, module_use_zoom
+from src.engine.sequence import (
+    ALWAYS_TASKS,
+    CITY_TASKS,
+    MAP_TASKS,
+    group_tasks as group_cycle_tasks,
+    plan_line,
+)
 from src.tasks import TASKS
 from src.tasks.base import TaskContext
 from src.tasks.popups import CaptchaError
@@ -28,25 +40,19 @@ from src.vision.screens import find_login_start
 
 LogFn = Callable[[str, str], None]
 
-ALWAYS = {"captcha", "popups"}
-CITY = {
-    "heal",
-    "city_collect",
-    "upgrade",
-    "research",
-    "train",
-    "quests",
-    "vip_tavern",
-    "alliance",
-}
-MAP = {"scout", "gather", "barbarians"}
+# Fases derivadas da ordem canônica (src/engine/sequence.py). Mantidas como
+# constantes para compatibilidade; a ordem dentro de cada fase vem de
+# ``sequence.group_tasks``.
+ALWAYS = set(ALWAYS_TASKS)
+CITY = set(CITY_TASKS)
+MAP = set(MAP_TASKS)
 # Map tasks sao caras; so apos cidade quieta por 1 ciclo completo.
 #
 # Cooldown por task cara: depois de rodar (com ou sem ação), espera N segundos
 # antes de rodar de novo. Sem isso o Treino reabria os 4 campos LOGO no ciclo
 # seguinte ao que já iniciou o treino (revalidação de ~2 min com "já treinando"),
 # antes de ir para a coleta. Pode ser sobrescrito em config["task_cooldowns_s"].
-DEFAULT_TASK_COOLDOWNS: dict[str, float] = {"train": 180.0}
+DEFAULT_TASK_COOLDOWNS: dict[str, float] = {"train": 180.0, "upgrade": 300.0}
 
 
 class InstanceWorker(threading.Thread):
@@ -100,12 +106,12 @@ class InstanceWorker(threading.Thread):
         return time.monotonic() < self._task_next_run.get(task_name, 0.0)
 
     def _hibernate_minutes(self) -> float:
-        """Minutos de hibernação após a coleta (0 = desligado; máx. 720)."""
-        raw = self.config.get("gather_hibernate_minutes", 0.0)
-        try:
-            return max(0.0, min(720.0, float(raw or 0)))
-        except (TypeError, ValueError):
-            return 0.0
+        """Minutos de hibernação sorteados na faixa configurada (0 = desligado)."""
+        return pick_hibernate_minutes(self.config)
+
+    def _hibernate_enabled(self) -> bool:
+        """True se a faixa configurada permite hibernar (máximo > 0)."""
+        return hibernate_enabled(self.config)
 
     def _hibernate_remaining(self) -> float:
         """Segundos restantes de hibernação (0 = acordado)."""
@@ -145,15 +151,18 @@ class InstanceWorker(threading.Thread):
         self.idle_streak = 0
         self._idle_announced = False
         resume = time.strftime("%H:%M", time.localtime(time.time() + minutes * 60.0))
+        lo, hi = hibernate_range(self.config)
+        span = f" (faixa {lo:g}–{hi:g} min)" if hi > lo else ""
         if cause == "active_gathers":
             self.log(
                 "Coleta em andamento — nada novo a enviar agora. "
-                f"Hibernando por {minutes:g} min (verifico de novo às {resume})."
+                f"Hibernando por {minutes:g} min{span} "
+                f"(verifico de novo às {resume})."
             )
         else:
             self.log(
                 "Coleta finalizada — de volta à cidade. "
-                f"Hibernando por {minutes:g} min (retomo às {resume})."
+                f"Hibernando por {minutes:g} min{span} (retomo às {resume})."
             )
         return resume
 
@@ -161,7 +170,9 @@ class InstanceWorker(threading.Thread):
         self.log_fn(self.instance.name, message)
 
     def _enabled(self, task_name: str, character_cfg: dict[str, Any] | None = None) -> bool:
-        if task_name in {"captcha", "switch_character"}:
+        if task_name in {"captcha", "switch_character", "popups"}:
+            # Segurança é sempre ativa: captcha/verificação e pop-ups não podem
+            # ser desligados (a GUI desabilita o checkbox e o --only força true).
             return True
         char_tasks = (character_cfg or {}).get("tasks") or {}
         if task_name in char_tasks:
@@ -172,17 +183,11 @@ class InstanceWorker(threading.Thread):
         return bool((self.config.get("tasks") or {}).get(task_name, True))
 
     def _group_tasks(self, character_cfg: dict[str, Any]):
-        always, city, map_tasks = [], [], []
-        for task in TASKS:
-            if not self._enabled(task.name, character_cfg):
-                continue
-            if task.name in ALWAYS:
-                always.append(task)
-            elif task.name in CITY:
-                city.append(task)
-            elif task.name in MAP:
-                map_tasks.append(task)
-        return always, city, map_tasks
+        enabled = [
+            task for task in TASKS if self._enabled(task.name, character_cfg)
+        ]
+        # Ordem canônica (sequence.py) — não depende da ordem de TASKS.
+        return group_cycle_tasks(enabled)
 
     def _task_wants_zoom(self, task) -> bool:
         """A config do módulo é a única fonte de verdade do zoom."""
@@ -258,8 +263,49 @@ class InstanceWorker(threading.Thread):
         self._blocked_logged[task.name] = reason
         self.log(f"… {task.title}: {reason}")
 
+    def _raise_if_verification(self, ctx: TaskContext) -> None:
+        """Pausa se a verificação aparecer antes de qualquer tarefa.
+
+        O captcha é checado no início do ciclo pela ``CaptchaWatchTask``, mas
+        pode surgir no meio (ex.: depois da coleta cidade, ao abrir o mapa ou
+        antes de um módulo). Esta checagem evita que o próximo passo clique em
+        cima do desafio; vale para captcha/pop-ups e para cada módulo.
+        """
+        checker = getattr(ctx, "is_verification", None)
+        if not callable(checker):
+            return
+        try:
+            shot = ctx.shot(refresh=True)
+            if shot is None:
+                return
+            hit, detail = checker(shot)
+            # Compartilha o instante com a guarda do tap_xy: evita repetir OCR
+            # no primeiro toque logo depois desta checagem.
+            try:
+                ctx._captcha_guard_at = time.monotonic()
+            except Exception:
+                pass
+        except Exception:
+            return
+        if hit:
+            try:
+                ctx.captcha_detected = True
+            except Exception:
+                pass
+            ctx.log(
+                "Verificacao detectada"
+                + (f" ({detail})" if detail else "")
+                + " entre módulos — bot pausado nesta instância."
+            )
+            try:
+                ctx.save_debug_frame(shot, "verificacao")
+            except Exception:
+                pass
+            raise CaptchaError("captcha")
+
     def _run_tasks(self, tasks, ctx: TaskContext) -> tuple[bool, bool]:
         """Retorna (acted_any, city_acted) — city_acted ignora captcha/popups."""
+        tasks = list(tasks)
         acted = False
         city_acted = False
         for task in tasks:
@@ -268,6 +314,11 @@ class InstanceWorker(threading.Thread):
             if self._in_cooldown(task.name):
                 continue
             try:
+                # Segurança antes de CADA passo (menos o próprio captcha, que
+                # faz a detecção na sua can_run). Se a verificação apareceu no
+                # meio do ciclo, pausa em vez de clicar no desafio.
+                if task.name != "captcha":
+                    self._raise_if_verification(ctx)
                 if task.name in CITY and not self._ensure_view_for_task(task, ctx):
                     self.log(f"… {task.title}: vista da cidade indisponível")
                     continue
@@ -277,6 +328,12 @@ class InstanceWorker(threading.Thread):
                     continue
                 self.log(f"→ {task.title}")
                 did = bool(task.run(shot, ctx))
+                self._consume_zoom_lost(ctx)
+                if getattr(ctx, "captcha_detected", False):
+                    # A tarefa pode ter capturado a exceção do tap_xy; ainda
+                    # assim nenhum toque foi enviado sobre o desafio e o
+                    # worker precisa pausar.
+                    raise CaptchaError("captcha")
                 if did:
                     self.log(f"✓ {task.title}: ação feita")
                 else:
@@ -287,7 +344,7 @@ class InstanceWorker(threading.Thread):
                 cd = self._task_cooldown(task.name)
                 if cd > 0:
                     self._task_next_run[task.name] = time.monotonic() + cd
-                if task.name == "gather" and self._hibernate_minutes() > 0:
+                if task.name == "gather" and self._hibernate_enabled():
                     if did:
                         # Coleta concluiu (marcha enviada; GatherTask já voltou
                         # à cidade): sinaliza a hibernação e não roda outras
@@ -307,7 +364,26 @@ class InstanceWorker(threading.Thread):
                 raise
             except Exception as exc:
                 self.log(f"Falha em {task.name}: {exc}")
+                self._consume_zoom_lost(ctx)
+                if getattr(ctx, "captcha_detected", False):
+                    raise CaptchaError("captcha")
         return acted, city_acted
+
+    def _consume_zoom_lost(self, ctx: TaskContext) -> None:
+        """Uma task recentralizou a cidade; o próximo módulo com zoom reaplica."""
+        if not getattr(ctx, "zoom_lost", False):
+            return
+        try:
+            ctx.zoom_lost = False
+        except Exception:
+            pass
+        self.city_zoom_on = None
+        self.city_view_ready = False
+        try:
+            ctx.city_view_ready = False
+        except Exception:
+            pass
+        self.log("Vista da cidade recentralizada — zoom será reaplicado se preciso.")
 
     def run(self) -> None:
         from src.adb.ldplayer import adb_path_from_config
@@ -443,6 +519,12 @@ class InstanceWorker(threading.Thread):
         )
         current = active_character(instance_cfg)
         self.log(f"Ativo: {character_summary(current)}")
+        # Mostra a ordem que será seguida nesta instância (segurança → cidade →
+        # mapa → coleta). Ajuda a conferir a sequência no log e nos testes.
+        enabled_order = {
+            task.name: self._enabled(task.name, current) for task in TASKS
+        }
+        self.log(f"Ordem do ciclo: {plan_line(enabled_order)}")
 
         idle_after = max(1, int(self.config.get("idle_after_cycles", 2)))
         if self.exit_when_idle:
@@ -535,17 +617,24 @@ class InstanceWorker(threading.Thread):
                     continue
 
                 always, city_tasks, map_tasks = self._group_tasks(current)
+                cycle_complete = False
                 try:
                     a1, _ = self._run_tasks(always, ctx)
                     acted = a1 or acted
-                    # Cada módulo de cidade aplica/remove zoom sob demanda
+                    # Ciclo definido: ajuda → coleta cidade → treino → demais
+                    # módulos (cidade) → mapa (escoteiros/bárbaros) → coleta.
+                    # Cada módulo aplica/remove zoom sob demanda.
                     a2, city_acted = self._run_tasks(city_tasks, ctx)
                     acted = a2 or acted
-
-                    # Mapa so quando a cidade nao fez trabalho neste ciclo.
-                    if not city_acted:
-                        a3, _ = self._run_tasks(map_tasks, ctx)
-                        acted = a3 or acted
+                    if map_tasks:
+                        # Segurança/limpeza leve entre fases: antes de ir ao
+                        # mapa, confere captcha e fecha pop-ups que tenham
+                        # aparecido durante a cidade.
+                        a_sec, _ = self._run_tasks(always, ctx)
+                        acted = a_sec or acted
+                    a3, _ = self._run_tasks(map_tasks, ctx)
+                    acted = a3 or acted
+                    cycle_complete = True
                 except CaptchaError:
                     self._wait_captcha(device, matcher)
                     self.stop_event.wait(loop_sleep)
@@ -557,35 +646,52 @@ class InstanceWorker(threading.Thread):
                 if self._hibernate_requested:
                     self._hibernate_requested = False
                     minutes = self._hibernate_minutes()
+                    if self.exit_when_idle and self._hibernate_enabled():
+                        # Modo sequencial: não dorme com o emulador aberto.
+                        # Garante a cidade (se possível) e encerra a rodada;
+                        # o orquestrador fecha a instância e faz a pausa.
+                        try:
+                            shot = ctx.shot(refresh=True)
+                            if not ctx.is_in_city(shot):
+                                ctx.go_city()
+                        except Exception:
+                            pass
+                        cause = self._hibernate_cause
+                        self._hibernate_cause = "gather"
+                        extra = (
+                            " (coleta já em andamento)"
+                            if cause == "active_gathers"
+                            else ""
+                        )
+                        self.log(
+                            f"Rodada concluída{extra} — encerrando worker para "
+                            "fechar o emulador."
+                        )
+                        break
                     if minutes > 0:
-                        if self.exit_when_idle:
-                            # Modo sequencial: não dorme com o emulador aberto.
-                            # Garante a cidade (se possível) e encerra a rodada;
-                            # o orquestrador fecha a instância e faz a pausa.
-                            try:
-                                shot = ctx.shot(refresh=True)
-                                if not ctx.is_in_city(shot):
-                                    ctx.go_city()
-                            except Exception:
-                                pass
-                            cause = self._hibernate_cause
-                            self._hibernate_cause = "gather"
-                            extra = (
-                                " (coleta já em andamento)"
-                                if cause == "active_gathers"
-                                else ""
-                            )
-                            self.log(
-                                f"Rodada concluída{extra} — encerrando worker para "
-                                "fechar o emulador."
-                            )
-                            break
                         self._start_hibernation(
                             ctx, minutes, cause=self._hibernate_cause
                         )
                         self._hibernate_cause = "gather"
                         self.stop_event.wait(loop_sleep)
                         continue
+
+                # Modo sequencial: o ciclo inteiro (incluindo a coleta, que é o
+                # último módulo) terminou. Finaliza a instância para o
+                # orquestrador fechar o emulador e ir para a próxima — mesmo
+                # quando a coleta não agiu (sem filas, incerta ou falhou).
+                # Com troca de personagens ligada, mantém o comportamento antigo
+                # (pode rodar mais de um ciclo antes de sair).
+                if (
+                    self.exit_when_idle
+                    and cycle_complete
+                    and not bool(instance_cfg.get("switch_characters"))
+                ):
+                    self.log(
+                        "Ciclo completo — encerrando worker para fechar o "
+                        "emulador."
+                    )
+                    break
 
                 if acted:
                     self.idle_streak = 0
@@ -681,6 +787,7 @@ class InstanceWorker(threading.Thread):
         self.paused_captcha = True
         detector = VerificationDetector(matcher)
         self.log("PAUSADO: verificação/captcha na tela. Resolva manualmente no emulador.")
+        misses = 0
         while not self.stop_event.is_set():
             self.stop_event.wait(5)
             try:
@@ -689,7 +796,16 @@ class InstanceWorker(threading.Thread):
                 continue
             hit, _detail = detector.check(shot)
             if not hit:
-                self.log("Verificação sumiu. Retomando.")
-                self.paused_captcha = False
-                break
+                misses += 1
+                if misses >= 2:
+                    self.log("Verificação sumiu. Retomando.")
+                    self.paused_captcha = False
+                    break
+                # OCR pode falhar numa leitura; confirma na próxima antes de
+                # voltar a clicar (direção segura: fica mais tempo pausado).
+                self.log(
+                    "Verificação não detectada — confirmando na próxima leitura..."
+                )
+                continue
+            misses = 0
             self.log("Ainda em verificação. Aguardando você resolver...")

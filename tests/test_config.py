@@ -53,19 +53,45 @@ def test_sequential_defaults_and_visit_timeout_clamp() -> None:
 
 
 def test_hibernate_minutes_default_and_clamp() -> None:
-    assert DEFAULTS["gather_hibernate_minutes"] == 10.0
+    assert DEFAULTS["gather_hibernate_minutes"] == 5.0
+    assert DEFAULTS["gather_hibernate_max_minutes"] == 10.0
     cfg = {"config_version": 2, "gather_hibernate_minutes": 9999}
     out = migrate_config(cfg)
     assert out["gather_hibernate_minutes"] == 720.0
+    assert out["gather_hibernate_max_minutes"] == 720.0
     cfg = {"config_version": 2, "gather_hibernate_minutes": -3}
     out = migrate_config(cfg)
     assert out["gather_hibernate_minutes"] == 0.0
+    assert out["gather_hibernate_max_minutes"] == 0.0
     cfg = {"config_version": 2, "gather_hibernate_minutes": "abc"}
     out = migrate_config(cfg)
-    assert out["gather_hibernate_minutes"] == 10.0
+    assert out["gather_hibernate_minutes"] == 5.0
+    # Sem máximo no config, máximo = mínimo (5.0).
+    assert out["gather_hibernate_max_minutes"] == 5.0
     cfg = {"config_version": 2, "gather_hibernate_minutes": 0}
     out = migrate_config(cfg)
     assert out["gather_hibernate_minutes"] == 0.0
+    # Config antiga só com o mínimo: máximo = mínimo (comportamento fixo).
+    cfg = {"config_version": 2, "gather_hibernate_minutes": 10}
+    out = migrate_config(cfg)
+    assert out["gather_hibernate_minutes"] == 10.0
+    assert out["gather_hibernate_max_minutes"] == 10.0
+
+
+def test_hibernate_range_swap_and_clamp() -> None:
+    out = migrate_config(
+        {"config_version": 2, "gather_hibernate_minutes": 10, "gather_hibernate_max_minutes": 5}
+    )
+    assert out["gather_hibernate_minutes"] == 5.0
+    assert out["gather_hibernate_max_minutes"] == 10.0
+    out = migrate_config(
+        {"config_version": 2, "gather_hibernate_minutes": 5, "gather_hibernate_max_minutes": 9999}
+    )
+    assert out["gather_hibernate_max_minutes"] == 720.0
+    out = migrate_config(
+        {"config_version": 2, "gather_hibernate_minutes": 5, "gather_hibernate_max_minutes": "x"}
+    )
+    assert out["gather_hibernate_max_minutes"] == 5.0
 
 
 def test_validate_config_reports_missing_adb(tmp_path: Path) -> None:

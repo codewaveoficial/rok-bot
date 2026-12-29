@@ -96,6 +96,7 @@ def test_train_has_cooldown_after_running() -> None:
 def test_cooldown_is_configurable() -> None:
     worker = _worker({"train": True})
     assert worker._task_cooldown("train") == 180.0
+    assert worker._task_cooldown("upgrade") == 300.0
     worker.config["task_cooldowns_s"] = {"train": 30}
     assert worker._task_cooldown("train") == 30.0
     assert worker._task_cooldown("gather") == 0.0
@@ -287,3 +288,190 @@ def test_hibernate_wait_step_noop_when_awake() -> None:
     worker = _worker()
     assert worker._hibernate_wait_step() is False
     assert worker._hibernate_until == 0.0
+
+
+def test_security_tasks_always_enabled_even_without_flags() -> None:
+    """Captcha e pop-ups não podem ser desligados por tasks/flags."""
+    worker = _worker({"train": True})
+    assert worker._enabled("captcha") is True
+    assert worker._enabled("popups") is True
+    always, _city, _map = worker._group_tasks({})
+    assert [t.name for t in always] == ["captcha", "popups"]
+
+
+class _VerificationCtx(_FakeCtx):
+    def __init__(self, hit: bool) -> None:
+        super().__init__()
+        self.hit = hit
+        self.checks = 0
+
+    def shot(self, refresh: bool = False):
+        return object()
+
+    def is_verification(self, shot):
+        self.checks += 1
+        return (self.hit, "captcha" if self.hit else "")
+
+
+def test_verification_between_phases_pauses_instead_of_clicking() -> None:
+    """Se o captcha aparecer depois da cidade, a fase do mapa pausa."""
+    from src.tasks.popups import CaptchaError
+
+    worker = _worker({"gather": True})
+    ctx = _VerificationCtx(True)
+    try:
+        worker._run_tasks([_FakeTask("scout", "Escoteiros")], ctx)
+    except CaptchaError:
+        pass
+    else:
+        raise AssertionError("deveria pausar no captcha entre fases")
+    assert ctx.checks == 1
+
+
+def test_no_verification_between_phases_runs_tasks() -> None:
+    worker = _worker({"gather": True})
+    ctx = _VerificationCtx(False)
+    acted, _ = worker._run_tasks([_FakeTask("scout", "Escoteiros")], ctx)
+    assert acted is True
+    assert ctx.checks == 1
+
+
+def test_task_that_swallows_captcha_still_pauses() -> None:
+    """Se a tarefa capturar a exceção do tap_xy, o worker pausa pela flag."""
+    from src.tasks.popups import CaptchaError
+
+    worker = _worker({"gather": True})
+
+    class _Task:
+        name = "scout"
+        title = "Escoteiros"
+
+        def can_run(self, shot, ctx):
+            return True
+
+        def run(self, shot, ctx):
+            ctx.captcha_detected = True  # simula o tap_xy bloqueando o toque
+            return True
+
+    ctx = _FakeCtx()
+    try:
+        worker._run_tasks([_Task()], ctx)
+    except CaptchaError:
+        pass
+    else:
+        raise AssertionError("o worker deveria pausar pela flag captcha_detected")
+
+
+def test_wait_captcha_requires_two_negative_reads(monkeypatch) -> None:
+    """Uma leitura negativa isolada do OCR não retoma os cliques."""
+    import src.engine.worker as worker_mod
+
+    worker = _worker({"gather": True})
+    logs: list[str] = []
+    calls = {"n": 0}
+    hits = [(True, "template captcha"), (False, ""), (False, "")]
+
+    class _Detector:
+        def __init__(self, matcher) -> None:
+            pass
+
+        def check(self, shot):
+            i = min(calls["n"], len(hits) - 1)
+            calls["n"] += 1
+            return hits[i]
+
+    class _Dev:
+        def screenshot(self):
+            return object()
+
+    class _Stop:
+        def is_set(self) -> bool:
+            return False
+
+        def wait(self, timeout: float) -> bool:
+            return False
+
+    monkeypatch.setattr(worker_mod, "VerificationDetector", _Detector)
+    worker.stop_event = _Stop()  # type: ignore[assignment]
+    worker.log = logs.append  # type: ignore[method-assign]
+    worker._wait_captcha(_Dev(), matcher=None)  # type: ignore[arg-type]
+    assert calls["n"] == 3  # 1 positiva + 2 negativas
+    assert worker.paused_captcha is False
+    assert any("Retomando" in line for line in logs)
+    assert any("confirmando na próxima leitura" in line for line in logs)
+
+
+def test_tasks_cycle_order() -> None:
+    """Ciclo: segurança → ajuda → coleta cidade → treino → módulos → mapa → coleta."""
+    from src.tasks import TASKS
+
+    names = [t.name for t in TASKS]
+    assert names == [
+        "captcha",
+        "popups",
+        "alliance",
+        "city_collect",
+        "train",
+        "heal",
+        "quests",
+        "vip_tavern",
+        "upgrade",
+        "research",
+        "scout",
+        "barbarians",
+        "gather",
+    ]
+
+
+def test_group_tasks_keeps_cycle_order_and_gather_last() -> None:
+    all_tasks = {
+        "popups": True,
+        "alliance": True,
+        "city_collect": True,
+        "train": True,
+        "heal": True,
+        "upgrade": True,
+        "research": True,
+        "quests": True,
+        "vip_tavern": True,
+        "scout": True,
+        "barbarians": True,
+        "gather": True,
+    }
+    worker = _worker(all_tasks)
+    always, city, map_tasks = worker._group_tasks({})
+    assert [t.name for t in always] == ["captcha", "popups"]
+    assert [t.name for t in city] == [
+        "alliance",
+        "city_collect",
+        "train",
+        "heal",
+        "quests",
+        "vip_tavern",
+        "upgrade",
+        "research",
+    ]
+    assert [t.name for t in map_tasks] == ["scout", "barbarians", "gather"]
+
+
+def test_hibernate_minutes_range_and_enabled() -> None:
+    worker = _worker()
+    worker.config.update(
+        {"gather_hibernate_minutes": 5, "gather_hibernate_max_minutes": 10}
+    )
+    values = [worker._hibernate_minutes() for _ in range(30)]
+    assert all(5.0 <= value <= 10.0 for value in values)
+    assert len(set(values)) > 1  # sorteia, não é fixo
+    assert worker._hibernate_enabled() is True
+
+    worker.config.update(
+        {"gather_hibernate_minutes": 0, "gather_hibernate_max_minutes": 0}
+    )
+    assert worker._hibernate_minutes() == 0.0
+    assert worker._hibernate_enabled() is False
+
+    # Faixa 0–5: ainda hiberna (o máximo > 0 decide), mesmo se o sorteio der 0.
+    worker.config.update(
+        {"gather_hibernate_minutes": 0, "gather_hibernate_max_minutes": 5}
+    )
+    assert worker._hibernate_enabled() is True

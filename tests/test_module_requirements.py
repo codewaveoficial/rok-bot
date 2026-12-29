@@ -31,9 +31,31 @@ def test_train_needs_marks_or_templates():
     marked = module_requirements(
         "train",
         config=CFG,
-        instance_cfg={"building_points": {f: (1, 1) for f in ("barracks", "archery", "stable", "siege")}},
+        instance_cfg={
+            "building_points": {
+                f: (1, 1)
+                for f in ("barracks", "archery_range", "stable", "siege_workshop")
+            }
+        },
     )
     assert not blocking(marked)
+
+
+def test_train_empty_click_comes_from_ui_points():
+    """`empty_click` fica em ui_points (não em building_points)."""
+    marked = {
+        f: (1, 1) for f in ("barracks", "archery_range", "stable", "siege_workshop")
+    }
+    sem = _reqs("train", instance_cfg={"building_points": dict(marked)})
+    assert sem["Lugar vazio (desmarcar)"].status == WARN
+    com = _reqs(
+        "train",
+        instance_cfg={
+            "building_points": dict(marked),
+            "ui_points": {"empty_click": (0.2, 0.35)},
+        },
+    )
+    assert com["Lugar vazio (desmarcar)"].status == OK
 
 
 def test_upgrade_needs_city_hall():

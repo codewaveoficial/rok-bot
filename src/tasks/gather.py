@@ -10,6 +10,7 @@ Por fila ativa na GUI:
 """
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import time
 
 import numpy as np
@@ -28,6 +29,7 @@ from src.vision.gather_ui import (
     SEARCH_NODE_CLICK,
     SEARCH_RESOURCE_ICONS,
     SEARCH_RESOURCE_TEMPLATES,
+    classify_troops_panel,
     enabled_gather_queues,
     find_march_button_color,
     find_march_queue_toggle,
@@ -35,7 +37,6 @@ from src.vision.gather_ui import (
     find_reunir_button_debug,
     find_search_buscar,
     find_search_level_controls,
-    troops_panel_gather_bars,
     troops_panel_open,
     has_selectable_troops,
     troop_panel_visible,
@@ -52,6 +53,25 @@ from src.vision.gather_ui import (
 # antigo (0.045, 0.72) = (57, 518) errava o botão por ~23 px e a 1ª fila
 # falhava ("painel de busca não abriu após 2 tentativas") na transição do mapa.
 LUPA_LAYOUT = (0.046875, 0.7514)
+
+
+@dataclass
+class ActiveGathersInfo:
+    """O que a lista "Tropas" mostrou sobre as coletas em andamento.
+
+    ``active``: True = há coleta e TODAS as linhas foram identificadas por
+    recurso; False = nenhuma coleta; None = incerto (não dá para afirmar o que
+    está ativo). ``by_resource`` conta marchas ativas por recurso, incluindo
+    as "a caminho de coletar".
+    """
+
+    active: bool | None
+    by_resource: dict[str, int] = field(default_factory=dict)
+    total: int = 0
+    unknown: int = 0
+    bars: int = 0
+    path_rows: int = 0
+    text: str = ""
 
 
 class GatherTask(BaseTask):
@@ -91,30 +111,54 @@ class GatherTask(BaseTask):
             ctx.log("Coleta: não consegui abrir o mapa.")
             return False
 
-        # Não reenvia filas de recursos que já estão sendo coletados (o jogo
-        # mantém a coleta ativa por muito tempo; após a hibernação o bot
-        # acordava e mandava as mesmas filas de novo). Enquanto houver
-        # qualquer coleta ativa, aguarda o retorno.
-        active = self._active_gathers(ctx)
-        if active is True:
-            self.skipped_reason = "active_gathers"
-            ctx.log(
-                "Coleta: já há coleta em andamento — aguardando o retorno antes "
-                "de enviar novas filas."
-            )
-            return False
-        if active is None:
+        # Identifica o que já está coletando, POR RECURSO. Assim uma coleta
+        # ativa não bloqueia as outras filas: o bot envia só as que faltam,
+        # até as vagas de marcha da conta. Só quando TODAS as filas marcadas
+        # já estão ativas é que ele aguarda o retorno.
+        info = self._inspect_active_gathers(ctx)
+        if info.active is None:
             self.skipped_reason = "uncertain"
             ctx.log(
-                "Coleta: não confirmei se há coleta ativa — não envio novas filas "
+                "Coleta: não confirmei a lista de marchas — não envio novas filas "
                 "neste ciclo."
             )
             return False
+        queues_to_send: list[tuple[int, dict]] = [
+            (idx, queue) for idx, queue in enumerate(queues, start=1)
+        ]
+        if info.active:
+            active_counts = dict(info.by_resource)
+            used: dict[str, int] = {}
+            remaining: list[tuple[int, dict]] = []
+            already: list[tuple[int, dict]] = []
+            for idx, queue in enumerate(queues, start=1):
+                resource = str(queue.get("resource", "food")).lower()
+                if resource not in GATHER_RESOURCES:
+                    resource = "food"
+                if used.get(resource, 0) < active_counts.get(resource, 0):
+                    used[resource] = used.get(resource, 0) + 1
+                    already.append((idx, queue))
+                else:
+                    remaining.append((idx, queue))
+            if not remaining:
+                self.skipped_reason = "active_gathers"
+                ctx.log(
+                    f"Coleta: todas as {len(queues)} fila(s) marcada(s) já estão "
+                    "coletando — aguardando o retorno antes de enviar novas filas."
+                )
+                return False
+            ctx.log(
+                f"Coleta: {len(already)} de {len(queues)} fila(s) já ativa(s) — "
+                f"enviando só as {len(remaining)} restante(s)."
+            )
+            queues_to_send = remaining
 
         sent = 0
-        for idx, queue in enumerate(queues, start=1):
+        tried = 0
+        for pos, (idx, queue) in enumerate(queues_to_send, start=1):
             if ctx.aborted():
                 break
+            tried += 1
             resource = str(queue.get("resource", "food")).lower()
             if resource not in GATHER_RESOURCES:
                 resource = "food"
@@ -122,7 +166,7 @@ class GatherTask(BaseTask):
             label = GATHER_RESOURCE_LABELS.get(resource, resource)
             ctx.log(f"Fila {idx}/{len(queues)}: {label} nível {target}")
 
-            if idx > 1:
+            if pos > 1:
                 # Depois de enviar uma marcha o jogo pode animar ou abrir popup.
                 # Garante tela limpa e vista de mapa antes da próxima fila.
                 ctx.wait(0.8)
@@ -177,45 +221,146 @@ class GatherTask(BaseTask):
             ctx.wait(0.5)
 
         if sent == 0:
+            if tried > 0 and not ctx.aborted():
+                # O painel de marcha pode não fechar a tempo em emulador lento
+                # (ao vivo: Madeira e Pedra saíram, mas o bot não confirmou).
+                # Antes de concluir "nenhuma marcha", confere a lista de Tropas:
+                # se há mais coletas ativas do que no início, o envio saiu.
+                ctx.wait(0.8)
+                if self._ensure_on_map(ctx):
+                    check = self._inspect_active_gathers(ctx)
+                    before_total = sum(info.by_resource.values())
+                    after_total = sum(check.by_resource.values())
+                    if check.active is True and after_total > before_total:
+                        ctx.log(
+                            "Coleta: o painel de marcha não fechou a tempo, mas a "
+                            f"lista de Tropas mostra {after_total} coleta(s) "
+                            "ativa(s) — "
+                            f"{self._format_resource_counts(check.by_resource)}."
+                        )
+                        if info.active:
+                            ctx.log(
+                                f"Coleta: {len(queues_to_send)} fila(s) restante(s) "
+                                "enviada(s) (confirmadas na lista)."
+                            )
+                        else:
+                            ctx.log(
+                                f"Coleta: {len(queues)} fila(s) enviada(s) "
+                                "(confirmadas na lista)."
+                            )
+                        ctx.go_city()
+                        return True
             ctx.log("Coleta: nenhuma marcha enviada.")
             ctx.go_city()
             return False
-        ctx.log(f"Coleta: {sent}/{len(queues)} fila(s) enviada(s).")
+        if info.active:
+            ctx.log(
+                f"Coleta: {sent}/{len(queues_to_send)} fila(s) restante(s) enviada(s)."
+            )
+        else:
+            ctx.log(f"Coleta: {sent}/{len(queues)} fila(s) enviada(s).")
         ctx.go_city()
         return True
 
     # ------------------------------------------------- marchas já em coleta
     def _active_gathers(self, ctx: TaskContext) -> bool | None:
-        """Checa se a conta já tem marcha(s) de coleta em andamento.
+        """Compat: True/False/None a partir de ``_inspect_active_gathers``."""
+        return self._inspect_active_gathers(ctx).active
 
-        Abre a lista "Tropas" (botão azul do widget de marchas no canto
-        superior direito) e procura os status "Coleta" / "A caminho de coletar"
-        via OCR.
+    @staticmethod
+    def _save_gather_list_debug(panel: np.ndarray) -> None:
+        """Salva o painel "Tropas" para diagnosticar recurso não reconhecido."""
+        try:
+            import cv2
 
-        Retorna True (há coleta ativa → não enviar novas filas), False (nenhuma
-        coleta ativa / sem widget de marchas) ou None (há marchas mas não deu
-        para confirmar — por segurança também não envia).
+            from src.paths import LOGS
+
+            LOGS.mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(
+                str(LOGS / "gather_list_debug.png"),
+                cv2.cvtColor(panel, cv2.COLOR_RGB2BGR),
+            )
+        except Exception:
+            pass
+
+    @staticmethod
+    def _save_troops_panel_debug(frame: np.ndarray) -> None:
+        """Salva o frame quando o painel de Tropas não é confirmado."""
+        try:
+            import cv2
+
+            from src.paths import LOGS
+
+            LOGS.mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(
+                str(LOGS / "troops_panel_debug.png"),
+                cv2.cvtColor(frame, cv2.COLOR_RGB2BGR),
+            )
+        except Exception:
+            pass
+
+    @staticmethod
+    def _troops_panel_visible(ctx: TaskContext, frame: np.ndarray) -> bool:
+        """Painel de Tropas visível — mesmo se o detector de cabeçalho falhar.
+
+        Ao abrir, o painel cobre o HUD do mapa e o widget de marchas (canto
+        superior direito) some atrás dele. Se o HUD do mapa não aparece e o
+        widget sumiu, é o painel (ou outro overlay), não um mapa limpo. Foi o
+        que faltou ao vivo: o cabeçalho não passou no detector, o bot desistiu
+        e deixou o painel aberto; as tarefas de cidade então viram "vista
+        unknown" e não rodaram.
+        """
+        if troops_panel_open(frame):
+            return True
+        if find_march_queue_toggle(frame) is not None:
+            return False
+        map_hud = getattr(ctx, "_map_hud", None)
+        if callable(map_hud):
+            return not map_hud(frame)
+        return False
+
+    @staticmethod
+    def _format_resource_counts(counts: dict[str, int]) -> str:
+        if not counts:
+            return "nenhum recurso identificado"
+        order = {resource: i for i, resource in enumerate(GATHER_RESOURCES)}
+        items = sorted(counts.items(), key=lambda kv: order.get(kv[0], 99))
+        return ", ".join(
+            f"{GATHER_RESOURCE_LABELS.get(resource, resource)} {count}"
+            for resource, count in items
+        )
+
+    def _inspect_active_gathers(self, ctx: TaskContext) -> ActiveGathersInfo:
+        """Lê a lista "Tropas" e diz o que já está coletando, por recurso.
+
+        Abre o widget de marchas (mapa), lê o texto (OCR) e classifica cada
+        linha: as barras verdes dão as linhas "Coleta" e a miniatura de cada
+        linha dá o recurso; as linhas "A caminho de coletar" trazem o recurso
+        no texto do alvo ("Nv. 2 Terra de Cultivo").
+
+        Retorna ``ActiveGathersInfo`` com ``active`` True (coleta ativa e todas
+        as linhas identificadas), False (nenhuma coleta) ou None (incerto —
+        não dá para afirmar o que está ativo; o chamador não envia filas).
         """
         try:
             from src.vision.locator import Roi
             from src.vision.ocr_buttons import ocr_available, read_text
         except Exception:
-            return False
+            return ActiveGathersInfo(active=False)
         shot = ctx.shot(refresh=True)
         map_hud = getattr(ctx, "_map_hud", None)
         # Usa o sinal ESTRITO de HUD do mapa (não is_on_map, que também nega
         # quando algum detector de overlay dá falso positivo no mapa).
         if callable(map_hud) and not map_hud(shot):
             # Defesa extra: nunca tocar no widget de marchas fora do mapa.
-            # Retorna None (incerto) para NÃO liberar o envio de filas.
             ctx.log(
                 "Coleta: fora do mapa — não toco no widget de marchas "
                 "(não confirmei se há coleta ativa)."
             )
-            return None
+            return ActiveGathersInfo(active=None)
         toggle = find_march_queue_toggle(shot)
         if toggle is None:
-            return False
+            return ActiveGathersInfo(active=False)
         ctx.log(
             f"Coleta: marchas ativas detectadas (widget em {toggle}) — "
             "conferindo a lista."
@@ -229,68 +374,146 @@ class GatherTask(BaseTask):
         ctx.wait(1.0)
         panel = ctx.shot(refresh=True)
         opened = troops_panel_open(panel)
+        if not opened and self._troops_panel_visible(ctx, panel):
+            opened = True
+            ctx.log(
+                "Coleta: painel de marchas aberto (widget de marchas sumiu) — "
+                "lendo a lista."
+            )
         if not opened:
             ctx.wait(0.5)
             panel = ctx.shot(refresh=True)
             opened = troops_panel_open(panel)
-        if not opened:
+            if not opened and self._troops_panel_visible(ctx, panel):
+                opened = True
+                ctx.log(
+                    "Coleta: painel de marchas aberto (widget de marchas sumiu) — "
+                    "lendo a lista."
+                )
+        if not opened and find_march_queue_toggle(panel) is not None:
             # Às vezes o 1º toque não registra logo depois de abrir o mapa
             # (emulador recém-aberto/lento): tenta o mesmo botão mais uma vez.
+            # Só reclicla se o widget AINDA estiver visível: com o painel aberto
+            # (widget sumiu), tocar em (1179,147) podia acertar um ícone de
+            # evento e não adiantava nada.
             ctx.log("Coleta: painel de marchas não abriu — tocando de novo.")
             ctx.tap_xy(
-                toggle[0], toggle[1], "lista de marchas (retry)", ignore_hud_guard=True
+                toggle[0],
+                toggle[1],
+                "lista de marchas (retry)",
+                ignore_hud_guard=True,
             )
             ctx.wait(1.0)
             panel = ctx.shot(refresh=True)
             opened = troops_panel_open(panel)
+            if not opened and self._troops_panel_visible(ctx, panel):
+                opened = True
+                ctx.log(
+                    "Coleta: painel de marchas aberto (widget de marchas sumiu) — "
+                    "lendo a lista."
+                )
         if not opened:
+            self._save_troops_panel_debug(panel)
             ctx.log("Coleta: painel de marchas não abriu — não confirmei a coleta ativa.")
-            return None
+            return ActiveGathersInfo(active=None)
         text = read_text(
             panel, roi=Roi(0.10, 0.17, 0.92, 0.94), psm=6, max_width=1100
         )
-        # O OCR pode embaralhar o "Coleta" de uma linha; as barras verdes de
-        # progresso das marchas de coleta continuam visíveis.
-        bars = troops_panel_gather_bars(panel)
+        classified = classify_troops_panel(panel, text)
         # Fecha o painel com o back do Android (não clica na área de eventos).
         try:
             ctx.device.back()
         except Exception:
             pass
         ctx.wait(0.6)
-        if troops_panel_open(ctx.shot(refresh=True)):
+        if self._troops_panel_visible(ctx, ctx.shot(refresh=True)):
             ctx.wait(0.5)
             try:
                 ctx.device.back()
             except Exception:
                 pass
             ctx.wait(0.5)
-        if bars >= 6:
+        if self._troops_panel_visible(ctx, ctx.shot(refresh=True)):
+            # Último recurso: X do painel (fora da barra de eventos/gemas).
+            try:
+                from src.vision.close_button import find_close_button
+
+                hit = find_close_button(ctx.shot(refresh=True))
+                if hit is not None:
+                    ctx.tap_xy(hit.x, hit.y, "X painel de marchas", ignore_hud_guard=True)
+                    ctx.wait(0.5)
+            except Exception:
+                pass
+        if self._troops_panel_visible(ctx, ctx.shot(refresh=True)):
+            self._save_troops_panel_debug(ctx.shot(refresh=True))
             ctx.log(
-                "Coleta: lista de marchas mostra coleta em andamento "
-                f"(barras de progresso: {bars} linhas)."
+                "Coleta: painel de marchas continuou aberto após o back/X — "
+                "vou tentar fechar na próxima tarefa."
             )
-            return True
-        if not ocr_available():
-            ctx.log(
-                "Coleta: OCR indisponível — não consigo ler a lista de marchas; seguindo."
-            )
-            return False
+
+        result = ActiveGathersInfo(
+            active=None,
+            by_resource=dict(classified.get("by_resource") or {}),
+            total=int(classified.get("total") or 0),
+            unknown=int(classified.get("unknown") or 0),
+            bars=int(classified.get("bars") or 0),
+            path_rows=int(classified.get("path_rows") or 0),
+            text=text,
+        )
         recognized = any(
             key in text for key in ("unidade", "tropa", "colet", "guia")
         )
         if not recognized:
+            self._save_gather_list_debug(panel)
+            if not ocr_available():
+                ctx.log(
+                    "Coleta: OCR indisponível — não consigo ler a lista de "
+                    "marchas; não envio filas neste ciclo."
+                )
+            else:
+                ctx.log(
+                    "Coleta: não reconheci o texto da lista de marchas — não envio "
+                    "filas neste ciclo."
+                )
+            return result
+        if result.unknown > 0:
+            self._save_gather_list_debug(panel)
             ctx.log(
-                "Coleta: não reconheci o texto da lista de marchas — não envio "
+                f"Coleta: lista de marchas: {result.total} coleta(s) ativa(s), mas "
+                f"{result.unknown} linha(s) sem recurso reconhecido — não envio "
                 "filas neste ciclo."
             )
-            return None
-        active = "colet" in text
-        if active:
-            ctx.log("Coleta: lista de marchas mostra coleta em andamento.")
-        else:
-            ctx.log("Coleta: nenhuma coleta em andamento na lista de marchas.")
-        return active
+            bad = [
+                row
+                for row in classified.get("bar_rows", [])
+                if row.get("resource") is None
+            ]
+            if bad:
+                ctx.log(
+                    "Coleta: miniatura não reconhecida em "
+                    + ", ".join(
+                        f"y={row['y']} (melhor score {row['score']})" for row in bad
+                    )
+                    + "."
+                )
+            if result.by_resource:
+                ctx.log(
+                    "Coleta: recursos identificados até agora: "
+                    f"{self._format_resource_counts(result.by_resource)}."
+                )
+            ctx.log("Coleta: frame salvo em logs/gather_list_debug.png.")
+            return result
+        if result.total == 0:
+            ctx.log("Coleta: lista de marchas: nenhuma coleta ativa.")
+            result.active = False
+            return result
+        result.active = True
+        ctx.log(
+            f"Coleta: lista de marchas: {result.total} coleta(s) ativa(s) "
+            f"({result.bars} coletando, {result.path_rows} a caminho) — "
+            f"{self._format_resource_counts(result.by_resource)}."
+        )
+        return result
 
     # ------------------------------------------------------------------ mapa
     def _ensure_on_map(self, ctx: TaskContext) -> bool:
@@ -398,8 +621,11 @@ class GatherTask(BaseTask):
             return None
         from src.vision.locator import Roi
 
+        # Painel pode estar em qualquer posição horizontal (segue o recurso
+        # selecionado). O template é específico: >=0,99 no painel real e
+        # <=0,56 em cards/mapa, então a busca ampla é segura.
         match = ctx.find_ui(
-            shot, ["search_buscar"], roi=Roi(0.28, 0.48, 0.72, 0.86)
+            shot, ["search_buscar"], roi=Roi(0.06, 0.45, 0.94, 0.92)
         )
         if match is not None and float(match.score) >= 0.78:
             return (int(match.center[0]), int(match.center[1]))
@@ -408,8 +634,6 @@ class GatherTask(BaseTask):
             "search_buscar",
             threshold=0.78,
             allow_small=True,
-            near=(shot.shape[1] // 2, int(shot.shape[0] * 0.66)),
-            search_radius=220,
         )
         if m2 is not None:
             return m2.center
@@ -449,6 +673,7 @@ class GatherTask(BaseTask):
     def _select_resource(self, ctx: TaskContext, resource: str) -> bool:
         label = GATHER_RESOURCE_LABELS.get(resource, resource)
         shot = ctx.shot(refresh=True)
+        width = shot.shape[1]
 
         # 1) Template do ícone
         names = list(SEARCH_RESOURCE_TEMPLATES.get(resource, ()))
@@ -457,8 +682,14 @@ class GatherTask(BaseTask):
 
             hit = ctx.find_ui(shot, names, roi=Roi(0.06, 0.74, 0.94, 0.99))
             if hit is not None:
-                ctx.tap_xy(int(hit.center[0]), int(hit.center[1]), f"recurso {label}")
+                px, py = int(hit.center[0]), int(hit.center[1])
+                ctx.tap_xy(px, py, f"recurso {label}")
                 ctx.wait(0.45)
+                # O painel de nível/BUSCAR aparece centralizado acima do ícone
+                # do recurso selecionado (Comida ~0,35w; Ouro ~0,80w). Guarda
+                # a posição para os detectores de −/+ e BUSCAR.
+                self._current_resource = resource
+                self._current_resource_x = px
                 return True
 
         # 2) Layout fixo da barra
@@ -467,6 +698,8 @@ class GatherTask(BaseTask):
             return False
         ctx.tap_ratio(pt[0], pt[1], f"recurso {label} [layout]")
         ctx.wait(0.45)
+        self._current_resource = resource
+        self._current_resource_x = int(width * pt[0])
         return True
 
     # --------------------------------------------------------------- nível
@@ -482,6 +715,50 @@ class GatherTask(BaseTask):
         if matcher is None or not matcher.has_template(name):
             return None
         h, w = shot.shape[:2]
+        # O painel de busca acompanha o ícone do recurso selecionado: no Ouro
+        # ele fica à direita (− em ~881, + em ~1162), fora da janela central
+        # antiga. Se soubermos o recurso, procura em volta da posição dele.
+        resource_x = getattr(self, "_current_resource_x", None)
+        if isinstance(resource_x, (int, float)) and 0 < float(resource_x) < w:
+            cx0 = float(resource_x)
+            near_x = int(cx0 - 145) if prefer_left else int(cx0 + 145)
+            near_y = int(h * 0.58)
+            m2 = matcher.find(
+                shot,
+                name,
+                threshold=0.62,
+                allow_small=True,
+                near=(near_x, near_y),
+                search_radius=150,
+            )
+            if m2 is not None:
+                cx, cy = m2.center
+                if prefer_left and cx > cx0 + 15:
+                    return None
+                if not prefer_left and cx < cx0 - 15:
+                    return None
+                return (int(cx), int(cy))
+
+            from src.vision.locator import Roi
+
+            if prefer_left:
+                roi = Roi(
+                    max(0.0, (cx0 - 230.0) / w), 0.48, max(0.01, cx0 / w), 0.66
+                )
+            else:
+                roi = Roi(
+                    min(0.99, cx0 / w), 0.48, min(1.0, (cx0 + 240.0) / w), 0.66
+                )
+            match = ctx.find_ui(shot, [name], roi=roi)
+            if match is not None and float(match.score) >= 0.68:
+                cx, cy = int(match.center[0]), int(match.center[1])
+                if prefer_left and cx > cx0 + 15:
+                    return None
+                if not prefer_left and cx < cx0 - 15:
+                    return None
+                return (cx, cy)
+            return None
+
         near_x = int(w * (0.37 if prefer_left else 0.63))
         near_y = int(h * 0.52)
         # Matcher direto com allow_small (botões ~30px)
@@ -653,7 +930,9 @@ class GatherTask(BaseTask):
         # No log real: −/+ y=418 → BUSCAR y≈489 (~0.10·h abaixo)
         by = int(minus[1]) + int(h * 0.10)
         by = max(int(h * 0.52), min(int(h * 0.78), by))
-        bx = max(int(w * 0.30), min(int(w * 0.70), bx))
+        # O BUSCAR fica no meio do painel, que pode estar à direita (Ouro:
+        # ~0,80w). Limita só às bordas da tela.
+        bx = max(int(w * 0.24), min(int(w * 0.90), bx))
         return bx, by
 
     def _find_buscar_button(
@@ -704,15 +983,21 @@ class GatherTask(BaseTask):
 
             if best is not None:
                 cx, cy = best.center
-                # Aceita faixa um pouco mais larga (painel nem sempre no meio)
-                if 0.28 * w <= cx <= 0.72 * w and 0.48 * h <= cy <= 0.86 * h:
+                # Painel pode estar em qualquer posição (acompanha o recurso).
+                # Exige score alto: em cards/mapa o search_buscar dá <=0,56;
+                # no painel real dá 0,99+ (Ouro ~0,80w).
+                if (
+                    0.20 * w <= cx <= 0.92 * w
+                    and 0.48 * h <= cy <= 0.86 * h
+                    and best_score >= 0.72
+                ):
                     ctx.log(
                         f"Coleta: search_buscar match [{best_tag}] "
                         f"score={best_score:.3f} centro=({cx},{cy})."
                     )
                     return (int(cx), int(cy)), f"template/{best_score:.2f}"
                 ctx.log(
-                    f"Coleta: search_buscar match fora da faixa "
+                    f"Coleta: search_buscar match rejeitado (posição/score) "
                     f"({cx},{cy}) score={best_score:.3f}."
                 )
             else:
@@ -768,17 +1053,53 @@ class GatherTask(BaseTask):
                 f"Fila {queue_no}: painel de busca não fechou após BUSCAR — "
                 f"sem campo de {label} nv.{level}."
             )
+            # Fecha o painel (sem clicar no topo/eventos): senão ele cobre a
+            # HUD do mapa e a tentativa do nível abaixo falha em "mapa não
+            # confirmado" (visto no ouro nv.2 → nv.1 da leidian1).
+            try:
+                ctx.device.back()
+            except Exception:
+                try:
+                    self._cancel_march_ui(ctx)
+                except Exception:
+                    pass
+            ctx.wait(0.5)
             return "not_found"
 
         w, h = ctx.size(ctx.shot(refresh=True))
-        # Após BUSCAR o card com REUNIR já costuma aparecer — tenta direto
+        # Após BUSCAR o card com REUNIR costuma aparecer sozinho, mas em
+        # instâncias lentas (leidian1) ele leva ~2 s para animar/abrir. Antes o
+        # bot olhava uma única vez com 0,55 s, não via o card e já clicava no
+        # nó — fechando o card que estava abrindo. Agora espera o card por até
+        # ~5 s antes de partir para o clique no nó.
+        node_guess = (int(w * 0.50), int(h * 0.48))
+        reunir, source = None, ""
+        card_deadline = time.monotonic() + 5.0
         ctx.wait(0.55)
-        reunir, source = self._locate_reunir(
-            ctx, node=(int(w * 0.50), int(h * 0.48)), w=w, h=h
-        )
+        while not ctx.aborted():
+            reunir, source = self._locate_reunir(
+                ctx, node=node_guess, w=w, h=h
+            )
+            if reunir is not None:
+                break
+            if time.monotonic() >= card_deadline:
+                break
+            ctx.wait(0.65)
         if reunir is None:
-            ctx.log("Coleta: REUNIR não veio com o BUSCAR — clicando o nó.")
-            reunir, source = self._open_node_and_find_reunir(ctx, w=w, h=h)
+            # Diagnóstico: guarda o frame logo após o BUSCAR (é aqui que o
+            # card com REUNIR deveria aparecer).
+            self._save_reunir_debug(ctx, None, note="apos_buscar")
+            # Sem card depois de esperar: o BUSCAR não achou campo neste nível.
+            # NÃO clicar no mapa às cegas: um clique fora de nó abre o card de
+            # terreno ("Desocupado") e o template REUNIR podia casar no botão
+            # "Marcha" — enviando uma marcha comum para o vazio (visto ao vivo
+            # no ouro nv.1/nv.4 da leidian1, 28/12). Quando o BUSCAR acha, o
+            # card do nó abre sozinho (~2 s; esperamos até 5 s).
+            ctx.log(
+                f"Fila {queue_no}: nenhum campo de {label} nv.{level} no mapa "
+                "(o card do nó não apareceu após o BUSCAR)."
+            )
+            return "not_found"
 
         if reunir is None:
             if ctx.config.get("gather_layout_fallback"):
@@ -800,6 +1121,28 @@ class GatherTask(BaseTask):
             ctx.log(
                 f"Coleta: REUNIR via {source} em ({reunir[0]},{reunir[1]})."
             )
+
+        # O botão REUNIR é um retângulo azul parecido com o "Marcha" do card
+        # de terreno vazio ("Desocupado"). Sem esta checagem, quando o BUSCAR
+        # não achava nó o fallback clicava o mapa, abria o card de terreno e o
+        # template REUNIR casava no "Marcha" — enviando uma marcha comum para
+        # o vazio (visto ao vivo no ouro nv.1 da leidian1, 28/12 19:33).
+        card_ok = self._looks_like_resource_card(ctx)
+        if card_ok is not True:
+            if card_ok is False:
+                ctx.log(
+                    f"Fila {queue_no}: o card aberto não é de recurso (terreno/"
+                    "cidade) — não clico em REUNIR; sem campo de "
+                    f"{label} nv.{level}."
+                )
+            else:
+                ctx.log(
+                    f"Fila {queue_no}: não confirmei que o card é de recurso "
+                    "(OCR) — não clico em REUNIR."
+                )
+            self._save_reunir_debug(ctx, None, note="card_nao_recurso")
+            self._cancel_march_ui(ctx)
+            return "not_found"
 
         ctx.tap_xy(reunir[0], reunir[1], "REUNIR")
         ctx.wait(1.15)
@@ -944,13 +1287,17 @@ class GatherTask(BaseTask):
             )
             self._save_reunir_debug(ctx, march_pt, note="march_nao_confirmado")
             return "fail"
-        # Botão cinza até o fim do timeout = jogo recusou (sem tropa ou sem
-        # vaga de marcha). Não adianta repetir o fluxo nas filas seguintes.
+        # Botão cinza depois do clique NÃO prova "sem tropa/vaga": ao vivo a
+        # marcha saiu e o painel só demorou a fechar (a Madeira/Pedra da
+        # leidian1 apareceram na lista com 3/3). Antes isto devolvia
+        # "no_troops" e cancelava as filas restantes à toa. Agora é "fail"
+        # (não confirmei): o fluxo segue para a próxima fila e, se nada foi
+        # confirmado, o run reconfere a lista de Tropas.
         ctx.log(
             f"Fila {queue_no}: MARCHAR desabilitado após o clique — "
-            "sem tropas/marcha livre; cancelando as filas restantes."
+            "não confirmei o envio (as demais seguem)."
         )
-        return "no_troops"
+        return "fail"
 
     def _find_novas_tropas(
         self, ctx: TaskContext, *, w: int, h: int
@@ -1028,13 +1375,63 @@ class GatherTask(BaseTask):
         layout = (int(w * NEW_TROOP_SLOT[0]), int(h * NEW_TROOP_SLOT[1]))
         return layout, "layout"
 
+    # Indicadores do card de um NÓ DE RECURSO (vs. card de terreno vazio).
+    # OCR real: recurso → "ponto de recurso / nivel 2 campo madeireiro /
+    # reservas 315.000 / coletor nenhum"; terreno → "mapa / desocupado /
+    # proprietario [SZD]" (sem reservas/coletor).
+    _RESOURCE_CARD_HINTS = (
+        "ponto de recurso",
+        "reservas",
+        "coletor",
+        "resource point",
+        "reserves",
+        "gatherer",
+    )
+    _NON_RESOURCE_CARD_HINTS = (
+        "desocupado",
+        "unoccupied",
+        "teleporte",
+        "teleport",
+    )
+
+    def _looks_like_resource_card(
+        self, ctx: TaskContext, *, attempts: int = 2
+    ) -> bool | None:
+        """True/False/None: o card aberto é de um nó de recurso?
+
+        Usa OCR da metade direita (onde o card aparece). ``None`` = incerto
+        (OCR vazio/indisponível) — o chamador NÃO deve clicar em REUNIR.
+        """
+        try:
+            from src.vision.locator import Roi
+            from src.vision.ocr_buttons import ocr_available, read_text
+        except Exception:
+            return None
+        if not ocr_available():
+            return None
+        roi = Roi(0.54, 0.14, 0.96, 0.82)
+        for attempt in range(max(1, attempts)):
+            text = read_text(ctx.shot(refresh=True), roi=roi, psm=6, max_width=900)
+            if any(hint in text for hint in self._RESOURCE_CARD_HINTS):
+                return True
+            if any(hint in text for hint in self._NON_RESOURCE_CARD_HINTS):
+                return False
+            if attempt + 1 < attempts:
+                ctx.wait(0.45)
+        return None
+
     def _open_node_and_find_reunir(
         self, ctx: TaskContext, *, w: int, h: int
     ) -> tuple[tuple[int, int] | None, str]:
         """Clica o nó (com offsets) até o card REUNIR aparecer."""
-        # Vários pontos: após BUSCAR o tile fica no centro, às vezes um pouco baixo
+        # O nó pode aparecer ligeiramente deslocado do centro (medido na
+        # leidian1: camp em ~600,335 = 0.47w,0.465h; na leidian0 fica ~centro).
+        # Cobre o centro e a região à esquerda/baixo antes de desistir.
         candidates = [
             (SEARCH_NODE_CLICK[0], SEARCH_NODE_CLICK[1], "nó centro"),
+            (0.47, 0.465, "nó centro-esq"),
+            (0.47, 0.48, "nó esq-meio"),
+            (0.46, 0.49, "nó esq-baixo"),
             (0.50, 0.50, "nó meio"),
             (0.50, 0.46, "nó alto"),
             (0.52, 0.48, "nó dir"),
@@ -1046,9 +1443,18 @@ class GatherTask(BaseTask):
                 break
             pt = (int(w * nx), int(h * ny))
             last_node = pt
+            clicked_at = time.monotonic()
             ctx.tap_xy(pt[0], pt[1], label)
-            ctx.wait(1.05)
+            ctx.wait(1.1)
             reunir, source = self._locate_reunir(ctx, node=pt, w=w, h=h)
+            if (
+                reunir is None
+                and not ctx.aborted()
+                and (time.monotonic() - clicked_at) < 5.0
+            ):
+                # Emulador lento: o card pode abrir depois da 1ª olhada.
+                ctx.wait(0.7)
+                reunir, source = self._locate_reunir(ctx, node=pt, w=w, h=h)
             if reunir is not None:
                 return reunir, source
             ctx.log(f"Coleta: REUNIR ainda não apareceu após {label}.")
@@ -1068,11 +1474,6 @@ class GatherTask(BaseTask):
 
         shot = ctx.shot(refresh=True)
         matcher = getattr(ctx, "matcher", None)
-
-        # Só bloqueia se o painel de busca estiver REALMENTE aberto
-        if is_search_panel_really_open(shot, matcher):
-            ctx.log("Coleta: painel de busca ainda aberto — REUNIR adiado.")
-            return None, ""
 
         # Status do arquivo
         tpl_path = None
@@ -1128,6 +1529,15 @@ class GatherTask(BaseTask):
                         )
                         return m2.center, f"template/{tag}/{m2.score:.2f}"
                 ctx.log("Coleta: reunir.png sem match acima do limiar.")
+
+        # Template não achou. Só agora bloqueia pelo painel de busca: se ele
+        # estiver REALMENTE aberto, a cor poderia confundir o BUSCAR azul com
+        # REUNIR. O template é tentado ANTES deste bloqueio porque o card do nó
+        # (com REUNIR) pode coexistir com elementos que o detector de painel
+        # confunde — antes o card era adiado mesmo estando visível.
+        if is_search_panel_really_open(shot, matcher):
+            ctx.log("Coleta: painel de busca ainda aberto — REUNIR adiado.")
+            return None, ""
 
         color, dbg = find_reunir_button_debug(shot, node=node)
         for line in dbg[:6]:

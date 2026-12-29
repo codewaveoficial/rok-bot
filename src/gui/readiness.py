@@ -79,18 +79,19 @@ def evaluate_readiness(
     checks.append(Check("popups", "Pop-ups (sempre ativo)", OK, "Fecha telas que travam o fluxo."))
 
     if tasks.get("train"):
-        marked = sum(1 for name in ("barracks", "archery", "stable", "siege") if _point_ok(points.get(name)))
-        tmpl = all(has_template(f"train_menu_{s}") for s in ("barracks", "archery", "stable", "siege"))
-        if marked or tmpl:
-            detail = f"{marked}/4 campos marcados" if marked else "templates train_menu_* completos"
-            checks.append(Check("train", "Treino", OK, detail))
+        # Chaves reais de building_points (as mesmas de TRAIN_BUILDINGS).
+        from src.vision.train_ui import TRAIN_BUILDINGS
+
+        marked = sum(1 for name in TRAIN_BUILDINGS if _point_ok(points.get(name)))
+        if marked > 0:
+            checks.append(Check("train", "Treino", OK, f"{marked}/4 campos marcados"))
         else:
             checks.append(
                 Check(
                     "train",
                     "Treino",
                     ERR,
-                    "Nenhum campo marcado e faltam templates train_menu_* — aba Treino.",
+                    "Nenhum campo marcado — aba Treino (o ideal são os 4).",
                 )
             )
         if tiers_calibrated is False:
@@ -131,7 +132,9 @@ def evaluate_readiness(
         )
 
     if tasks.get("scout"):
-        ok = any(has_template(n) for n in ("scout", "explore", "village", "cave"))
+        # Mesmos templates que ScoutTask.can_run aceita (village/cave não
+        # abrem o fluxo; antes a prontidão dizia OK e a task não rodava).
+        ok = any(has_template(n) for n in ("scout", "explore"))
         checks.append(
             Check(
                 "scout",
@@ -140,6 +143,70 @@ def evaluate_readiness(
                 "Template scout/explore ok." if ok else "Falta o template scout/explore.",
             )
         )
+
+    # Demais módulos ativos (Aliança, Coleta cidade, Hospital, Missões,
+    # VIP/Taverna, Bárbaros): usa a MESMA fonte do worker
+    # (``engine.module_requirements``), para o painel "Pronto para rodar"
+    # cobrir todos os módulos e não só alguns. Itens OK não aparecem no painel
+    # (só pendências), mas entram na contagem.
+    try:
+        from src.engine.module_requirements import module_requirements
+        from src.engine.modules import MODULES
+
+        covered = {"popups", "train", "gather", "upgrade", "research", "scout"}
+        for mod in MODULES:
+            if mod.task in covered or not tasks.get(mod.task):
+                continue
+            try:
+                reqs = module_requirements(
+                    mod.task,
+                    config=config,
+                    instance_cfg={"building_points": points},
+                    has_template=has_template,
+                    queues_enabled=queues_enabled,
+                )
+            except Exception:
+                continue
+            for i, req in enumerate(reqs):
+                checks.append(
+                    Check(
+                        mod.task if i == 0 else f"{mod.task}.{i}",
+                        mod.title if i == 0 else f"{mod.title} · {req.label}",
+                        req.status,
+                        req.detail,
+                    )
+                )
+    except Exception:
+        pass
+
+    # Aviso explícito para módulos parciais/incompletos: mesmo com os
+    # pré-requisitos marcados, eles ainda não têm validação ao vivo completa
+    # (ver docs/PLANO_MODULOS.md). Não bloqueia, mas aparece no painel.
+    try:
+        from src.engine.modules import MODULES
+
+        partial_tasks = {
+            "heal",
+            "quests",
+            "vip_tavern",
+            "upgrade",
+            "research",
+            "barbarians",
+            "scout",
+        }
+        for mod in MODULES:
+            if mod.task in partial_tasks and tasks.get(mod.task):
+                checks.append(
+                    Check(
+                        f"{mod.task}_partial",
+                        f"{mod.title} (parcial)",
+                        WARN,
+                        "Módulo parcial — leia docs/PLANO_MODULOS.md e valide ao vivo "
+                        "antes de usar em produção.",
+                    )
+                )
+    except Exception:
+        pass
 
     return checks
 

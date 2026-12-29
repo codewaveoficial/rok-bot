@@ -498,6 +498,109 @@ def cmd_doctor(config: dict, *, deep: bool = True) -> int:
     return 1 if problems else 0
 
 
+def cmd_plan(config: dict, name: str | None = None) -> int:
+    """Ordem do ciclo + pré-requisitos de cada módulo (sem abrir emulador).
+
+    Útil para ver, antes de iniciar, como cada módulo entra na sequência da
+    instância e o que ainda falta (marcações, templates, filas).
+    """
+    from src.engine.characters import (
+        active_character,
+        apply_character,
+        ensure_characters,
+    )
+    from src.engine.module_requirements import format_requirements, module_requirements
+    from src.engine.modules import MODULES_BY_TASK
+    from src.engine.sequence import CYCLE_STEPS, active_plan, plan_line
+    from src.vision.gather_ui import enabled_gather_queues
+    from src.vision.matcher import TemplateMatcher
+
+    instances = config.get("instances") or {}
+    if not instances:
+        _print("Nenhuma instância em config.json — abra a GUI uma vez para criar.")
+        return 1
+
+    target = name
+    if not target:
+        target = next(
+            (n for n, b in instances.items() if (b or {}).get("enabled", True)),
+            next(iter(instances)),
+        )
+    elif target not in instances:
+        for n, bucket in instances.items():
+            if str((bucket or {}).get("label") or "") == target:
+                target = n
+                break
+    if target not in instances:
+        _print(f"Instância '{name}' não encontrada em config.json.")
+        return 1
+
+    bucket = instances[target] or {}
+    ensure_characters(bucket)
+    current = active_character(bucket)
+    effective = apply_character(bucket, current)
+    tasks = dict(config.get("tasks") or {})
+    tasks.update({k: bool(v) for k, v in (current.get("tasks") or {}).items()})
+    matcher = TemplateMatcher(
+        str(config.get("game_language", "pt")),
+        float(config.get("match_threshold", 0.82)),
+    )
+    queues = (
+        enabled_gather_queues(effective)
+        or enabled_gather_queues(bucket)
+        or enabled_gather_queues(config)
+    )
+    queues_enabled = len(queues)
+    plan = active_plan(tasks)
+    label = str(bucket.get("label") or target)
+    phase_names = {"security": "segurança", "city": "cidade", "map": "mapa"}
+
+    _print(f"== Ordem do ciclo — {label} ({target}) ==")
+    _print(f"Ordem ativa: {plan_line(tasks)}")
+    pending = 0
+    for i, step in enumerate(plan, start=1):
+        _print("")
+        _print(f"{i}. {step.label} [{phase_names.get(step.phase, step.phase)}]")
+        if step.task == "captcha":
+            _print(
+                "  ✔ sempre ativo — templates captcha/verify/verification ou OCR "
+                "(detecção; o bot pausa para você resolver)."
+            )
+            continue
+        reqs = module_requirements(
+            step.task,
+            config=config,
+            instance_cfg=effective,
+            has_template=matcher.has_template,
+            queues_enabled=queues_enabled,
+        )
+        for line in format_requirements(reqs):
+            _print(line)
+        pending += sum(1 for req in reqs if req.blocking)
+        mod = MODULES_BY_TASK.get(step.task)
+        if mod is not None and mod.status != "pronto":
+            _print(
+                f"  {'⚠' if mod.status == 'parcial' else '✖'} módulo "
+                f"{'parcial' if mod.status == 'parcial' else 'incompleto'} — "
+                "veja docs/PLANO_MODULOS.md e valide ao vivo antes de usar."
+            )
+
+    active_names = {step.task for step in plan}
+    off = [s.label for s in CYCLE_STEPS if s.task not in active_names]
+    if off:
+        _print("")
+        _print("Desligados: " + ", ".join(off))
+    _print("")
+    if pending:
+        _print(
+            f"{pending} pendência(s) bloqueante(s) nos módulos ativos — "
+            "corrija antes de ligar esses módulos."
+        )
+    else:
+        _print("Nenhuma pendência bloqueante nos módulos ativos.")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="RoK Bot — CLI LDPlayer")
     parser.add_argument("--list", action="store_true", help="Listar instâncias LDPlayer")
@@ -561,6 +664,15 @@ def main() -> int:
         metavar="NAME",
         help="Teste seco: captura a tela e descreve o que a visão enxerga (sem clicar)",
     )
+    parser.add_argument(
+        "--plan",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="NAME",
+        help="Mostrar a ordem do ciclo e os pré-requisitos dos módulos "
+        "(sem abrir o emulador; opcionalmente de uma instância)",
+    )
     args = parser.parse_args()
 
     config = load_config()
@@ -576,6 +688,8 @@ def main() -> int:
         return cmd_run_all(config, args.max_seconds)
     if args.probe is not None:
         return cmd_probe(config, args.probe or None)
+    if args.plan is not None:
+        return cmd_plan(config, args.plan or None)
     if args.screenshot is not None:
         return cmd_screenshot(config, args.screenshot or None)
     return cmd_list(config)

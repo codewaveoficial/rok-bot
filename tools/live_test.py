@@ -41,6 +41,13 @@ def main() -> int:
         help="teste do despertar: arma uma hibernação de N segundos no worker "
         "logo após iniciar e observa 'Hibernação concluída — retomando'",
     )
+    ap.add_argument(
+        "--queues",
+        default=None,
+        metavar="REC:NIVEL,...",
+        help="sobrescreve as filas de coleta da instância SÓ neste teste "
+        "(ex.: food:2,wood:2,stone:2). Não altera o config.json.",
+    )
     args = ap.parse_args()
 
     config = load_config()
@@ -52,6 +59,7 @@ def main() -> int:
     config["max_delay_ms"] = 500
     if args.hibernate is not None:
         config["gather_hibernate_minutes"] = max(0.0, min(720.0, args.hibernate))
+        config["gather_hibernate_max_minutes"] = max(0.0, min(720.0, args.hibernate))
     enabled = {t.strip() for t in args.tasks.split(",") if t.strip()}
     for k in list((config.get("tasks") or {}).keys()):
         config["tasks"][k] = k in enabled
@@ -70,8 +78,39 @@ def main() -> int:
             if i.name == args.instance or i.display_name == args.instance:
                 target = i
     print(f"[harness] instância={target.name} ({target.display_name}) tasks={sorted(enabled)}")
-    print(f"[harness] hibernação={config.get('gather_hibernate_minutes')} min")
+    print(
+        "[harness] hibernação="
+        f"{config.get('gather_hibernate_minutes')}–"
+        f"{config.get('gather_hibernate_max_minutes')} min"
+    )
     print(f"[harness] serial={target.serial}")
+    if args.queues:
+        from src.engine.characters import active_character, ensure_characters
+        from src.vision.gather_ui import normalize_gather_queues
+
+        raw: list[dict] = []
+        for part in args.queues.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            res, _sep, lvl = part.partition(":")
+            try:
+                level = int(lvl or 1)
+            except ValueError:
+                level = 1
+            raw.append({"enabled": True, "resource": res.strip().lower(), "level": level})
+        queues = normalize_gather_queues(raw)
+        bucket = config.setdefault("instances", {}).setdefault(target.name, {})
+        ensure_characters(bucket)
+        char = active_character(bucket)
+        char["gather_queues"] = queues
+        bucket["gather_queues"] = queues
+        print(
+            "[harness] filas de coleta (teste): "
+            + ", ".join(
+                f"{q['resource']}:{q['level']}" for q in queues if q.get("enabled")
+            )
+        )
 
     stop = threading.Event()
     logs: list[str] = []
