@@ -144,9 +144,12 @@ class SwitchCharacterTask(BaseTask):
             if ui.looks_like_settings(shot):
                 point = ui.settings_characters_point(shot)
                 if point is None:
-                    w, h = ctx.size(shot)
-                    point = (int(round(w * 0.263)), int(round(h * 0.516)))
-                    ctx.log("Troca: OCR de Personagens falhou — usando o ponto visual padrão.")
+                    ctx.log(
+                        "Troca: OCR de Personagens falhou nesta Configurações — "
+                        "não clico em ponto fixo; tento de novo."
+                    )
+                    ctx.wait(0.6)
+                    continue
                 ctx.tap_xy(point[0], point[1], "bloco Personagens")
                 if self._wait_screen(ctx, ui.looks_like_character_list, 8.0) is not None:
                     return True
@@ -278,7 +281,11 @@ class SwitchCharacterTask(BaseTask):
                     active = card
                 if not card.is_star:
                     continue
-                if any(card.same_as(existing) for existing in found):
+                # Na MESMA página os cartões são personagens distintos, mesmo
+                # com nomes quase iguais (ex.: "... F1" e "... F2"). Deduplica
+                # só contra páginas anteriores, quando a rolagem reexibe o
+                # mesmo cartão.
+                if page > 0 and any(card.same_as(existing) for existing in found):
                     continue
                 found.append(card)
                 new += 1

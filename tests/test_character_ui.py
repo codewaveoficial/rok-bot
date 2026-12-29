@@ -115,6 +115,57 @@ def test_settings_with_governor_banner_is_not_profile() -> None:
     assert ui.settings_characters_point(shot) is not None
 
 
+def test_new_account_settings_layout_finds_personagens_top_right() -> None:
+    """Conta nova (29/12): "Personagens" fica na 1ª linha à direita da grade.
+
+    A conta antiga tinha o bloco na 2ª linha à esquerda; uma coordenada fixa
+    (ou ROI só na esquerda) fazia o bot tocar no lugar errado e não abrir a
+    lista. O ponto deve ser achado pelo rótulo em toda a grade.
+    """
+    shot = _load("character_settings_new_l0.png")
+    assert ui.looks_like_settings(shot)
+    assert not ui.looks_like_profile(shot)
+    point = ui.settings_characters_point(shot)
+    assert point is not None
+    assert abs(point[0] - 925) <= 15
+    assert abs(point[1] - 190) <= 15
+
+
+def test_new_account_similar_star_names_f1_f2_are_two_distinct_cards() -> None:
+    """Conta nova (29/12): os 2 ESTRELA são "... F1" e "... F2".
+
+    O OCR lê os dois nomes com alta semelhança e a impressão digital difere
+    em poucos bits; antes o segundo cartão era colapsado no primeiro na
+    deduplicação e a troca ficava incompleta (1 de 2). Os dois precisam ser
+    lidos como cartões distintos, com o ✓ verde no F1.
+    """
+    shot = _load("character_list_f1_f2_l0.png")
+    scan = ui.scan_character_list(shot)
+
+    assert scan.star_count == 2
+    assert len(scan.stars) == 2
+    assert scan.stars[0].name.endswith("F1")
+    assert scan.stars[1].name.endswith("F2")
+    assert scan.stars[0].is_star and scan.stars[1].is_star
+    assert scan.stars[0].is_active is True
+    assert scan.stars[1].is_active is False
+    # O problema real: nomes/hashes muito parecidos, mas personagens diferentes.
+    assert ui.similarity(scan.stars[0].name, scan.stars[1].name) > 0.8
+    assert scan.stars[0].name_hash != scan.stars[1].name_hash
+    assert not scan.stars[0].same_as(scan.stars[1])
+
+
+def test_same_as_respects_short_suffix_but_tolerates_long_id_ocr() -> None:
+    def card(name: str) -> ui.CharacterCard:
+        return ui.CharacterCard(x=0, y=0, w=1, h=1, name=name, is_star=True)
+
+    assert not card("[-FD-]fDKing F1").same_as(card("[-FD-]fDKing F2"))
+    assert not card("RKS Murok 2").same_as(card("RKS Murok 3"))
+    assert card("RKS Murok 2").same_as(card("RKS Murok 2"))
+    # IDs longos continuam tolerando OCR (um dígito perdido no fim).
+    assert card("Governador23444040").same_as(card("Governador2344405"))
+
+
 def test_city_of_second_character_is_not_a_character_screen() -> None:
     """A cidade do RKS Murok 2 (poder 757.885) não é lista/perfil/config."""
     shot = _load("character_city_murok_l0.png")

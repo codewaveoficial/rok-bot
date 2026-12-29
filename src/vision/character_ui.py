@@ -69,6 +69,32 @@ def similarity(a: str, b: str) -> float:
     return SequenceMatcher(None, ka, kb).ratio()
 
 
+def _short_suffix_conflict(a: str, b: str) -> bool:
+    """Nomes quase iguais que terminam em números curtos diferentes.
+
+    Na conta nova os dois personagens ESTRELA têm nomes como ``[-FD-]fDKing F1``
+    e ``[-FD-]fDKing F2``: o OCR/impressão digital considera os dois "muito
+    parecidos" e colapsava o segundo no primeiro. Um sufixo numérico curto
+    (F1/F2, Murok 2/Murok 3) identifica o personagem; se o prefixo é o mesmo e
+    o número curto difere, são cartões diferentes. Números longos (IDs do tipo
+    Governador23444040) continuam tolerantes a OCR.
+    """
+    ka, kb = name_key(a), name_key(b)
+    if not ka or not kb or ka == kb:
+        return False
+    ma = re.search(r"\d+$", ka)
+    mb = re.search(r"\d+$", kb)
+    if ma is None or mb is None:
+        return False
+    da, db = ma.group(0), mb.group(0)
+    if da == db or max(len(da), len(db)) > 3:
+        return False
+    pa, pb = ka[: ma.start()], kb[: mb.start()]
+    if not pa or not pb:
+        return False
+    return SequenceMatcher(None, pa, pb).ratio() >= 0.78
+
+
 @dataclass(frozen=True)
 class Word:
     text: str
@@ -214,6 +240,8 @@ class CharacterCard:
 
     def same_as(self, other: "CharacterCard") -> bool:
         """Mesmo cartão entre rolagens (impressão digital do nome primeiro)."""
+        if _short_suffix_conflict(self.name, other.name):
+            return False
         if self.name_hash and other.name_hash:
             a = bytes.fromhex(self.name_hash)
             b = bytes.fromhex(other.name_hash)
@@ -502,9 +530,15 @@ def profile_settings_point(shot: np.ndarray) -> tuple[int, int] | None:
 
 
 def settings_characters_point(shot: np.ndarray) -> tuple[int, int] | None:
-    """Ponto do bloco "Personagens" na tela de Configurações."""
+    """Ponto do bloco "Personagens" na tela de Configurações.
+
+    A posição do bloco muda conforme a conta/versão da UI: na conta antiga
+    (leidian0) fica na 2ª linha à esquerda; numa conta nova (29/12) fica na
+    1ª linha à direita. Por isso procura o rótulo "Personagens" em toda a
+    grade, em vez de usar uma coordenada fixa.
+    """
     h, _w = shot.shape[:2]
-    word = find_word(shot, ["personagens"], (0.15, 0.55, 0.45, 0.68), min_conf=70)
+    word = find_word(shot, ["personagens"], (0.10, 0.15, 0.95, 0.95), min_conf=70)
     if word is None:
         return None
     return (word.center[0], int(round(word.center[1] - 0.091 * h)))

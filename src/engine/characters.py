@@ -245,10 +245,24 @@ def sync_star_characters(
     if matched:
         active_entry: dict[str, Any] | None = None
         if active_name:
+            best_score = 0.0
             for entry in matched:
-                if _name_similarity(active_name, str(entry.get("discovered_name") or entry.get("label") or entry.get("game_name") or "")) >= 0.62:
-                    active_entry = entry
-                    break
+                # Pega o nome MAIS parecido (não o primeiro acima do limiar):
+                # com "... F1" e "... F2" ativos, o primeiro daria falso match.
+                candidates = [
+                    entry.get("discovered_name"),
+                    entry.get("label"),
+                    entry.get("game_name"),
+                    entry.get("id"),
+                ]
+                score = max(
+                    (_name_similarity(active_name, str(c)) for c in candidates if c),
+                    default=0.0,
+                )
+                if score > best_score:
+                    best_score, active_entry = score, entry
+            if best_score < 0.62:
+                active_entry = None
         if active_entry is None:
             active_entry = matched[0]
         instance_cfg["active_character_id"] = active_entry.get("id")

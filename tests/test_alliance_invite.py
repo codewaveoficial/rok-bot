@@ -55,13 +55,26 @@ def test_loose_city_blue_buttons_are_not_an_invite() -> None:
     shot[355:383, 658:757] = (40, 110, 200)
     shot[361:396, 930:1087] = (40, 110, 200)
     assert looks_like_alliance_invite(shot) is False
-    assert find_invite_close(shot) is not None  # o helper de posição não quebra
+    # Sem um X claro detectado, NÃO devolve posição estimada (o fallback antigo
+    # clicava num prédio da cidade quando o detector dava falso positivo).
+    assert find_invite_close(shot) is None
 
 
 def test_invite_is_an_overlay_reason() -> None:
     """_overlay_reason precisa reportar o convite (para o log apontar o motivo)."""
     ctx = TaskContext.__new__(TaskContext)
     assert TaskContext._overlay_reason(ctx, _shot()) == "alliance_invite"
+
+
+def test_invite_like_screen_without_confident_x_is_not_overlay(monkeypatch) -> None:
+    """Falso positivo sem X não pode bloquear Aliança/Coleta/Treino."""
+    import src.tasks.base as base
+
+    ctx = TaskContext.__new__(TaskContext)
+    monkeypatch.setattr(base, "looks_like_alliance_invite", lambda _s: True)
+    monkeypatch.setattr(base, "find_invite_close", lambda _s: None)
+    blank = np.zeros((720, 1280, 3), dtype=np.uint8)
+    assert TaskContext._overlay_reason(ctx, blank) != "alliance_invite"
 
 
 class _PopupCtx:
@@ -106,3 +119,19 @@ def test_popups_task_closes_the_invite() -> None:
     assert did is True
     assert ctx.taps and ctx.taps[0][2] == "fechar convite de aliança"
     assert any("Convite de aliança fechado" in line for line in ctx.logs)
+
+
+def test_popups_task_does_not_click_invite_without_confident_x(monkeypatch) -> None:
+    """Falso positivo do convite não pode virar clique às cegas na cidade."""
+    from src.tasks.popups import PopupTask
+
+    import src.vision.alliance_invite as ai
+
+    monkeypatch.setattr(ai, "looks_like_alliance_invite", lambda _s: True)
+    monkeypatch.setattr(ai, "find_invite_close", lambda _s: None)
+    shot = _shot()
+    ctx = _PopupCtx(shot)
+    did = PopupTask().run(shot, ctx)  # type: ignore[arg-type]
+    assert did is False
+    assert ctx.taps == []
+    assert any("sem X confiável" in line for line in ctx.logs)

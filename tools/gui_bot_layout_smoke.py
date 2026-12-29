@@ -192,6 +192,29 @@ def _exercise() -> None:
         app.hibernate_max_minutes.set("10")
         app._on_hibernate_focus_out()
 
+        # Treino: checkbox de zoom salva modules.train.use_zoom e atualiza o selo.
+        app._show_wizard_step(2)
+        app.bot_tabs.set("Treino")
+        app.update_idletasks()
+        initial_zoom = bool(app.train_zoom_var.get())
+        new_zoom = not initial_zoom
+        app.train_zoom_var.set(new_zoom)
+        app._on_train_zoom_changed()
+        app.update_idletasks()
+        cfg = json.loads(_TMP_CFG.read_text(encoding="utf-8"))
+        _check(
+            bool(cfg["modules"]["train"].get("use_zoom")) is new_zoom,
+            f"treino: checkbox de zoom salva use_zoom={new_zoom} na cópia",
+        )
+        badge_text = app.train_zoom_badge.cget("text")
+        _check(
+            ("zoom ligado" if new_zoom else "zoom desligado") in badge_text,
+            f"treino: selo atualizado ({badge_text.strip()})",
+        )
+        app.train_zoom_var.set(initial_zoom)
+        app._on_train_zoom_changed()
+        app.update_idletasks()
+
         # Personagens ESTRELA: checkbox por farm salva switch_characters.
         app._show_wizard_step(2)
         app.update_idletasks()

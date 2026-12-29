@@ -20,10 +20,10 @@ passo a passo de uso; aqui é o plano técnico.
 | 2 | Pop-ups | segurança | ⚠️ Fecha os casos atuais; guarda de login, retorno honesto e limpeza antes do mapa (feito); fixture real da Forja; sem `confirm`/`claim` | 2º (sempre) | `confirm`/`claim`, fixtures de missão/Tropas (hoje protegidos como treino), limpeza no meio da cidade | Médio |
 | 3 | Aliança (ajuda) | cidade | ✅ Pronto (validado no caso real) | 3º | Endurecer HUD, check de prontidão (feito), fixture do toast | Baixo |
 | 4 | Coleta cidade | cidade | ✅ Pronto (validado no caso real) | 4º | Fixtures de outra era, negativos, overlay/abort | Baixo–médio |
-| 5 | Treino | cidade | ✅ Pronto (leidian0; leidian1 sem marcas) | 5º | Corrigir chaves de prontidão (feito), calibrar leidian1, testes de tier/TREINAR | Baixo |
-| 6 | Hospital | cidade | ⚠️ Parcial (heurística + fallback azul; sem assets/testes) | 6º | Ponto do Hospital + `hospital_wounded`/`heal`/`confirm` + OCR restrito | Médio |
-| 7 | Missões | cidade | ⚠️ Parcial (badge; fallback azul; sem assets/testes) | 7º | `quest`/`claim` + OCR de “Receber”; negar “Ir” | Médio |
-| 8 | VIP / Taverna | cidade | ⚠️ Parcial (VIP não abre sem template; taverna com zoom divergente) | 8º | `vip_chest`/`tavern_*`/`claim`, alinhar zoom, confirmar recompensa | Médio |
+| 5 | Hospital | cidade | ⚠️ Parcial (heurística + fallback azul; sem assets/testes) | 5º | Ponto do Hospital + `hospital_wounded`/`heal`/`confirm` + OCR restrito | Médio |
+| 6 | Missões | cidade | ⚠️ Parcial (badge; fallback azul; sem assets/testes) | 6º | `quest`/`claim` + OCR de “Receber”; negar “Ir” | Médio |
+| 7 | VIP / Taverna | cidade | ⚠️ Parcial (VIP não abre sem template; taverna com zoom divergente) | 7º | `vip_chest`/`tavern_*`/`claim`, alinhar zoom, confirmar recompensa | Médio |
+| 8 | Treino | cidade (zoom) | ✅ Pronto (leidian0; leidian1 sem marcas); **zoom da cidade ligado por padrão** (29/12) | 8º | Recalibrar campos + lugar vazio na nova conta; validar 1 ciclo ao vivo com zoom | Baixo |
 | 9 | Construções | cidade (zoom) | ⚠️ Parcial — **MVP validado ao vivo**: cadeia real recursiva, nega gemas/speedups, para em obra/fila; bot iniciou **Quartel 10→11** (timer 11:10:33); confirmação do timer corrigida/testada no frame real; falta um ciclo completo de sucesso pós-correção | 9º | Rodar um ciclo de sucesso após a correção; capturar “Comprar/Insuficiente/fila cheia” | Médio |
 | 10 | Pesquisa | cidade (zoom) | ❌ Incompleto (gate bloqueia; cliques cegos) | 10º | Corrigir `can_run`, `research`, OCR de tecnologia/fila, negar gemas | Alto |
 | 11 | Escoteiros | mapa | ❌ Incompleto (inerte sem template; sem confirmação) | 11º | Marcar campo + `explore`, confirmar envio, alinhar gates | Alto |
@@ -53,10 +53,10 @@ Fonte única de verdade: [`src/engine/sequence.py`](../src/engine/sequence.py).
 | 2 | Pop-ups / limpar UI | segurança | qualquer | Fecha overlay/promo; não mexe em treino/upgrade/Tropas |
 | 3 | Aliança (ajuda) | cidade | cidade normal | 1 toque ajuda todos; confirma por toast/sumiço |
 | 4 | Coleta cidade | cidade | cidade normal | 1 toque por tipo de bolha |
-| 5 | Treino | cidade | cidade normal | Campo → vazio → campo; tier; TREINAR |
-| 6 | Hospital | cidade | cidade normal | Curar feridos (MVP pendente) |
-| 7 | Missões | cidade | cidade normal | Resgatar recompensas (MVP pendente) |
-| 8 | VIP / Taverna | cidade | cidade normal | Baú/taverna (MVP pendente) |
+| 5 | Hospital | cidade | cidade normal | Curar feridos (MVP pendente) |
+| 6 | Missões | cidade | cidade normal | Resgatar recompensas (MVP pendente) |
+| 7 | VIP / Taverna | cidade | cidade normal | Baú/taverna (MVP pendente) |
+| 8 | Treino | cidade | **zoom** | Campo → vazio → campo; tier; TREINAR; acha os 4 campos em qualquer lugar |
 | 9 | Construções | cidade | **zoom** | Rush da Prefeitura pela cadeia real de Ir; 1 ação por ciclo; para em obra/fila |
 | 10 | Pesquisa | cidade | **zoom** | Academia (MVP pendente) |
 | 11 | Escoteiros | mapa | mapa | Antes de bárbaros/coleta |
@@ -69,11 +69,12 @@ Fonte única de verdade: [`src/engine/sequence.py`](../src/engine/sequence.py).
   coisas que podem transformar qualquer clique em risco. O worker confere a
   verificação **antes de cada tarefa** (não só no começo do ciclo) e interrompe
   se o desafio aparecer no meio.
-- **Ajuda → coleta cidade → treino:** é a ordem pedida e é a mais barata:
-  ajuda é 1 toque; as bolhas somem se a cidade for mexida; o treino consome
-  recursos e abre painéis.
-- **Dentro de “demais módulos”, os sem zoom primeiro:** Hospital, Missões e
-  VIP/Taverna rodam na vista normal. Construções e Pesquisa usam zoom e ficam
+- **Ajuda → coleta cidade primeiro:** é a mais barata — ajuda é 1 toque e as
+  bolhas somem se a cidade for mexida. O treino consome recursos e abre
+  painéis, por isso vem depois, já no bloco com zoom (Treino → Construções →
+  Pesquisa).
+- **Dentro da cidade, os sem zoom primeiro:** Hospital, Missões e VIP/Taverna
+  rodam na vista normal. Treino, Construções e Pesquisa usam zoom e ficam
   juntos no fim da cidade. Assim o worker não faz `mapa → cidade` só para
   tirar o zoom entre dois módulos. Antes a ordem era `heal → upgrade → research
   → quests → vip` e forçava uma ida ao mapa por ciclo.
@@ -174,6 +175,23 @@ como painel de treino** e o pop-ups não mexe neles (proteção); painel órfão
 desses casos depende de `prepare_city_view`/`_close_unknown_overlay`; a limpeza
 no meio da cidade ainda depende de cada tarefa chamar `clear_ui`.
 
+**Endurecimento pós-teste ao vivo (29/12, 13h).** Numa execução real da leidian0
+o `clear_ui` clicou no X claro do topo em **(1118,22)** e depois num X vermelho
+da barra de eventos em **(1003,69)**; o primeiro abriu **“Reabastecer Recursos”**
+e deixou a tela presa em carregamento, pulando todas as tarefas do ciclo. O
+convite de aliança também usava um X estimado **(690,198)** quando não achava o
+X real. Correções:
+- `find_invite_close` **não devolve mais posição estimada**: sem X claro
+  detectado, retorna `None`;
+- `_overlay_reason` só considera `alliance_invite` se o X confiável existir
+  (falso positivo dos dois botões azuis não bloqueia mais Aliança/Coleta/Treino);
+- `PopupTask` não clica em convite sem X confiável; se o X não fechar, tenta
+  `back` e desiste (sem caçar X no topo);
+- `clear_ui` aplica `_close_point_allowed` ao **X vermelho** e ao **X por
+  forma**, e exige `point_on_panel` para o fallback `CLOSE_POINTS`;
+- testes: `test_clear_ui_safety.py`, `test_alliance_invite.py` (sem X não
+  clica), além dos testes de guarda existentes.
+
 **MVP.**
 1. ~~Guarda de login no `can_run` e não retornar True quando o popup persistir.~~
    Feito e testado.
@@ -223,10 +241,10 @@ salva).
 **MVP.** Capturar cidade de leidian1/outra era; negativos (mapa, busca,
 Tropas); testes de overlay/abort; check de prontidão (feito).
 
-**Posição.** 4º, antes do treino. É a fonte mais barata de recursos e as
+**Posição.** 4º, antes do bloco com zoom. É a fonte mais barata de recursos e as
 bolhas podem sumir quando a cidade é mexida.
 
-### 3.5 Treino — 5º
+### 3.5 Treino — 8º (grupo de zoom)
 
 **Hoje.** Fluxo mais completo do bot. Exige ao menos 1 campo marcado em
 `building_points` (`barracks`, `archery_range`, `stable`, `siege_workshop`).
@@ -245,6 +263,48 @@ chaves reais e **exigem ao menos 1 campo marcado**; os testes foram atualizados.
 A leidian1 não tem `building_points`/`ui_points`: a prontidão mostra ✖ e o
 startup desliga o treino.
 
+**Zoom no Treino (29/12).** Antes o `TrainTask` forçava `prepare_city_view(zoom=False)`
+e campos marcados em vistas diferentes podiam não ser achados. Agora:
+- `modules.train.use_zoom` é **true por padrão** (checkbox “Usar zoom da cidade
+  no treino” na aba Treino; configurável);
+- `TrainTask._ensure_city_for_training` garante a cidade e aplica
+  `prepare_city_view(zoom=module_use_zoom(...))`; o worker já entrava com a
+  vista certa, e a task deixou de forçar sem zoom;
+- a ordem do ciclo colocou o Treino no **grupo de zoom, antes de Construções**
+  (a ordem prática com os módulos ativos hoje — Aliança → Coleta cidade →
+  Treino → Construções → Coleta — não mudou);
+- **marcação:** `Marcar campos de treino` já usava o zoom do módulo;
+  `Marcar lugar vazio` agora também captura com o **mesmo zoom do Treino**
+  (`ui_points.empty_click`), para o clique no vazio funcionar na vista afastada.
+  Ao mudar o checkbox, é preciso **remarcar os 4 campos e o lugar vazio**. A
+  captura de marcação parte de uma câmera renovada (**mapa → cidade**) e grava
+  uma referência compacta dos 4 campos (`train_zoom_ref`) para conferir o zoom;
+- **conferência e recuperação (29/12, ~17:45):** depois do Ctrl+wheel,
+  `TaskContext._apply_city_zoom` compara recortes 16×12 dos 4 campos com a
+  referência (`src/vision/city_zoom.py`): exige ao menos 2 de 4 alinhados.
+  Se não alinhar, loga “Zoom NÃO confere…”, **abre o mapa, volta à cidade e
+  reaplica** (até 3 tentativas); persistindo, retorna falha e **não treina com
+  a vista errada**. Sem referência, renova a câmera pelo mapa antes de aplicar
+  e avisa para remarcar. A referência é salva/renovada ao abrir “Marcar campos
+  de treino” com zoom (os marcadores precisam estar certos);
+- testes: `test_train_uses_city_zoom_by_default_and_honors_module_toggle`,
+  ordem em `test_sequence.py`/`test_worker.py`, `tests/test_city_zoom.py`
+  (referência, overlay de treino, zoom errado, reset/reaplicação, falha segura)
+  e o GUI smoke (35 checks) salva `modules.train.use_zoom` e atualiza o selo.
+
+**Validação ao vivo (29/12, ~16:55):** o usuário recalibrou os campos na
+**conta nova** (2 personagens jovens) e rodou o bot. O log mostra “Módulo Treino:
+aplicando zoom da cidade...”, “Zoom da cidade aplicado.”, os **4 campos**
+marcados e o treino **T1 iniciado nos quatro** (Quartel, Campo de arqueiros,
+Estábulo e Oficina de cerco) — treino com zoom **validado ao vivo**.
+
+**Falha intermitente do zoom (29/12, ~17:40):** num ciclo o log mostrou cliques
+nos pontos marcados sem abrir o menu e fallbacks em offsets; o usuário viu a
+cidade fora da altura calibrada. No ciclo seguinte (17:49, após reiniciar), o
+zoom alinhou e os 4 campos foram treinados. A conferência + reset acima foi
+implementada para detectar e corrigir esse caso; **ainda não foi validada ao
+vivo**.
+
 **Riscos.** `_click_treinar` pode cair em botão azul/layout quando a ação
 lida é `ir/unknown` e declarar sucesso só pelo painel sumir; não valida
 capacidade/fila de tropas; calibração só na leidian0.
@@ -253,9 +313,11 @@ capacidade/fila de tropas; calibração só na leidian0.
 `ir/unknown`; fixtures de painel ocioso/treinando/tier bloqueado; testes de
 tier/TREINAR; validar 1 ciclo ao vivo.
 
-**Posição.** 5º, depois da coleta cidade (ordem pedida), sem zoom.
+**Posição.** 8º, no grupo de zoom (antes de Construções); na prática, com os
+módulos ativos atuais, continua depois de Aliança/Coleta cidade e antes de
+Construções.
 
-### 3.6 Hospital — 6º
+### 3.6 Hospital — 5º
 
 **Hoje.** `can_run` aceita template `heal`/`hospital_wounded` (ausentes) ou
 cruz vermelha por cor na região central. O run tenta template, depois clica no
@@ -278,9 +340,9 @@ ou template; aviso “parcial”).
 3. Confirmar pela mudança do painel/contagem antes/depois; fechar em falha.
 4. Testes com fixture de cidade + painel; validar ao vivo na leidian0/1.
 
-**Posição.** 6º, primeiro dos “demais”, antes do bloco com zoom.
+**Posição.** 5º, primeiro dos módulos sem zoom, antes do bloco com zoom.
 
-### 3.7 Missões — 7º
+### 3.7 Missões — 6º
 
 **Hoje.** `can_run` por templates `quest/chapter_quest/daily_quest` (ausentes)
 ou badge vermelho na lateral esquerda. O run abre por template/badge, em até 5
@@ -296,9 +358,9 @@ template/badge; clicar **somente** em “Reivindicar/Receber/Coletar” reconhec
 por template/OCR; **nunca** “Ir”; remover o fallback azul cego; confirmar pelo
 desaparecimento do item/recompensa; testes com badge sintético e painel.
 
-**Posição.** 7º, antes do bloco com zoom.
+**Posição.** 6º, antes do bloco com zoom.
 
-### 3.8 VIP / Taverna — 8º
+### 3.8 VIP / Taverna — 7º
 
 **Hoje.** `can_run` por templates `vip_chest/tavern_chest/tavern_open`
 (ausentes) ou badge vermelho no canto superior esquerdo sob o avatar. O run
@@ -319,7 +381,7 @@ como alvo de clique **ou** `vip_chest` visível na cidade; capturar
 mudar `vip_tavern.use_zoom`); guardar loading/overlay no `can_run`; confirmar
 recompensa; testes.
 
-**Posição.** 8º, antes do bloco com zoom.
+**Posição.** 7º, antes do bloco com zoom.
 
 ### 3.9 Construções (upgrade) — 9º, com zoom
 
@@ -401,7 +463,7 @@ recusa de prédio fora do plano.
 4. Quando o bot errar por nível salvo desatualizado, o painel/log avisa;
    ajustar “Nível da Prefeitura” na aba Construções.
 
-**Posição.** 9º, depois dos módulos sem zoom e **antes de Pesquisa** (mesmo
+**Posição.** 9º, depois de Treino e **antes de Pesquisa** (mesmo
 zoom). Cobre 1 ação de obra por ciclo; não sobe prédios fora da cadeia da
 Prefeitura.
 
@@ -533,7 +595,10 @@ cidade quanto no mapa; a troca **não depende** de `is_in_city`.
   contagem do cabeçalho, rolagem/deduplicação por impressão digital do nome,
   pontos de clique (avatar, engrenagem, Personagens), diálogo de login (texto
   “Entrar com este personagem?” + blob ciano do SIM; o NÃO vermelho não é
-  candidato) e botão textual **CONFIRMAR** do INFO.
+  candidato) e botão textual **CONFIRMAR** do INFO. O bloco “Personagens” é
+  procurado pelo rótulo em **toda a grade** de Configurações: a conta antiga o
+  tinha na 2ª linha à esquerda e a conta nova (29/12) o mostra na 1ª linha à
+  direita. Fixture real: `character_settings_new_l0.png`.
 - `src/tasks/switch_character.py`: navegação pelo fluxo real; `discover_stars`
   lê todas as estrelas (rola até a contagem fechar) e volta à vista anterior;
   `switch_to` acha o cartão, clica, escolhe só SIM, espera splash/login/cidade,
@@ -544,12 +609,19 @@ cidade quanto no mapa; a troca **não depende** de `is_in_city`.
   memória herdando CH/pontos/filas/treino da instância. Ordem = ordem da lista
   do jogo; entradas antigas ficam preservadas, mas fora da rotação.
 - `src/engine/worker.py`: a rotação `switch_characters` é **uma camada antes do
-  ciclo**. Descobre as estrelas uma vez por visita, garante a primeira ativa e,
-  a cada ciclo completo, avança para a próxima; ao fim, reativa a primeira,
-  confirma e encerra. Cooldowns/caches por personagem são zerados, então o 2º
-  personagem também tenta Treino/Construções no mesmo ciclo. Sem estrela/lista
-  ilegível, cai para o ativo (não troca); se uma troca não for confirmada,
-  **aborta a rodada** sem rodar tarefas no personagem incerto.
+  ciclo**. Descobre as estrelas uma vez por visita; **se o ativo já é estrela,
+  começa por ele e só troca depois das tarefas** (se não é estrela, troca para a
+  primeira antes do ciclo). A cada ciclo, só avança se **todas as tarefas foram
+  avaliadas** e a tela final é cidade/mapa: tarefa bloqueada por vista/pop-up/
+  carregamento/exceção, coleta que falhou sem ser “já coletando” ou tela final
+  inválida marca o ciclo como **incompleto**; o worker repete no mesmo
+  personagem (`character_cycle_max_retries`, padrão 3) e, se persistir, encerra
+  a rodada **sem trocar**. Ao fim de um ciclo limpo, avança; na última estrela,
+  volta para a **primeira da lista**, confirma e encerra. Cooldowns/caches por
+  personagem são zerados, então o 2º personagem também tenta
+  Treino/Construções no mesmo ciclo. Sem estrela/lista ilegível, cai para o
+  ativo (não troca); se uma troca não for confirmada, **aborta a rodada** sem
+  rodar tarefas no personagem incerto.
 - `src/engine/sequential.py`: com a troca ligada, o limite da visita sobe para
   `sequential_visit_timeout_switch_s` (padrão **1800 s**), pois cada troca
   carrega o reino (~1 min) e relê a lista. Depois da volta ao primeiro, o worker
@@ -562,6 +634,9 @@ cidade quanto no mapa; a troca **não depende** de `is_in_city`.
 - Diálogo de login: só o blob **ciano** (SIM); nunca o vermelho (NÃO).
 - Sem confirmação do ✓ verde, não avança e não marca o alvo como ativo.
 - Sem estrelas/contagem inconsistentes: não troca; processa só o ativo.
+- **Ciclo incompleto não troca:** bloqueios de vista/pop-up/carregamento,
+  exceções e coleta que falhou sem ser “já coletando” contam como pendência; o
+  bot repete no mesmo personagem e, se não fechar, encerra sem trocar.
 - Não usa `clear_ui` no fluxo de troca: num teste ao vivo ele clicou no
   topo-direito da HUD e abriu "Reabastecer Recursos" (o `city_button` também
   classificou a cidade como mapa). A troca passou a usar o avatar direto e
@@ -584,6 +659,26 @@ cidade quanto no mapa; a troca **não depende** de `is_in_city`.
   `rksA001` (✓ conferido) e encerrou: “todos os 2 personagens ESTRELA passaram;
   primeiro reativado” → “Roleta ESTRELA completa… encerrando worker” →
   “Worker parado”. Log: `captures/personagens_worker_roleta_estrela_r12.log`.
+- **Teste do usuário + correção (29/12, 13h):** a execução real da GUI
+  (13:05–13:11) mostrou cliques estranhos: o Pop-ups clicou no X claro do topo
+  em **(1118,22)** e num X vermelho em **(1003,69)**, abrindo “Reabastecer
+  Recursos”/evento; a tela ficou em carregamento e **Aliança, Coleta cidade,
+  Treino, Construções e Coleta foram pulados**, mas o worker considerou “ciclo
+  concluído” e trocou de personagem às 13:08:26. Correções: Pop-ups sem cliques
+  em X de barra de eventos/topo, convite sem X confiável não conta como overlay
+  nem é clicado; rotação começa pela estrela ativa; portão de ciclo completo
+  (bloqueios/exceções/tela final inválida → repete no mesmo personagem até 3×;
+  persistindo, encerra sem trocar).
+- **Nova validação ao vivo com tarefas completas (13:21):** a leidian0 estava
+  com `RKS Murok 2` ativo (2ª estrela). O bot **não trocou antes**: registrou a
+  ordem `RKS Murok 2 → rksA001 → volta a rksA001`, começou pelo ativo e rodou
+  Aliança (sem ajuda pendente), Coleta cidade (**9 → 0**), Treino (**4 campos**:
+  T2/T2/T2/T1), tentou Construções e enviou a Coleta no mapa (**3/3 marchas**).
+  Só então trocou para `rksA001`, confirmou o ✓ verde e iniciou as tarefas
+  dele. O teste foi interrompido por mim após essa confirmação. O log está em
+  `captures/personagens_worker_tarefas_antes_troca_r13.log`. Esse processo
+  ainda usava o código anterior ao guarda do X vermelho (por isso o log contém
+  os dois cliques em 1003,69); o guarda foi aplicado e testado em seguida.
 - **Bug de visão encontrado no teste:** a cidade do `rksA001` era lida como
   mapa — o template `city_button` casava com o botão de **mapa** da cidade a
   **0.825** (limiar 0.80). Isso fazia `go_city`/Coleta cidade falharem no 1º
@@ -595,26 +690,52 @@ cidade quanto no mapa; a troca **não depende** de `is_in_city`.
 - **Limitação:** a rolagem para >2 estrelas e o caso “sem estrelas/contagem
   inconsistente” estão cobertos por testes com frames sintéticos, não por uma
   conta real com mais estrelas. A lista descoberta/entradas automáticas não são
-  gravadas no config; a validação com as tarefas completas (Treino/Construções/
-  Coleta mapa) no worker após a correção do `city_button` ainda não foi refeita —
-  os ciclos do worker usaram só Pop-ups + Coleta cidade. O `clear_ui`/detector
-  de convite de aliança do módulo Pop-ups ainda pode abrir “Reabastecer
-  Recursos”/“Centro de Alianças” em quadros da cidade; a troca não usa esses
-  detectores, mas o módulo Pop-ups continua com esse risco pré-existente.
+  gravadas no config. O ciclo completo dos **dois** personagens com o
+  executável final (após o guarda do X vermelho) não foi reexecutado até o fim:
+  o teste ao vivo com todas as tarefas foi interrompido após a troca para
+  `rksA001`; o guarda do X vermelho e o portão de ciclo incompleto estão
+  cobertos por testes (`tests/test_clear_ui_safety.py`,
+  `tests/test_character_rotation.py`, `tests/test_worker.py`). Construções no
+  `rksA001`/`Murok` não abriu o painel de upgrade nesse teste (“painel não
+  apareceu — não clico às cegas”); a tarefa seguiu sem ação e o ciclo continuou.
+  Na **conta nova** (2 personagens jovens, 29/12) a tela de Configurações tem
+  layout diferente (“Personagens” na 1ª linha à direita); o ponto foi corrigido
+  para procurar o rótulo em toda a grade e a lista abriu no teste do usuário.
+- **Teste do usuário na conta nova (29/12, 16:53–17:10):**
+  - **Treino com zoom validado ao vivo:** o bot aplicou o zoom, achou os 4
+    campos recalibrados e iniciou o treino **T1 nos quatro** (Quartel, Campo de
+    arqueiros, Estábulo e Oficina de cerco; logs “treino iniciado” às
+    16:56:26, 16:57:35, 16:58:39 e 16:59:44) — o treino com zoom funcionou.
+  - **Falha na troca:** a lista tinha **2 cartões ESTRELA**
+    (`[-FD-]fDKing F1` ativo e `[-FD-]fDKing F2`) + 1 normal, mas o log dizia
+    “seção ESTRELA tem 2 cartão(ões); li 1 estrela(s): FD-]fPKing F1” e, como
+    a contagem não fechava, o bot não trocou. Causa: a deduplicação por
+    semelhança/hash era aplicada também entre cartões da **mesma página**, e
+    os nomes F1/F2 são quase idênticos (similaridade 0,84; hash a 4 bits).
+  - **Correção:** cartões distintos da mesma página nunca são deduplicados (a
+    deduplicação por `same_as` vale só entre páginas, após rolagem); sufixo
+    numérico curto diferente (`F1`/`F2`, `Murok 2`/`Murok 3`) passa a
+    identificar personagem diferente em `same_as`, no alvo, no ✓ verde, no
+    ativo e na escolha do melhor match de nome (`sync_star_characters`). IDs
+    longos continuam tolerando um dígito perdido do OCR. Fixture real:
+    `tests/fixtures/character_list_f1_f2_l0.png`; testes de visão, descoberta,
+    alvo, rotação e match de ativo. **Falta validar ao vivo o ciclo completo
+    F1 → F2 → F1** com o executável corrigido.
 
 **Riscos / próximos passos.**
 - A lista descoberta não é persistida no config; entradas por personagem só
   persistem se o usuário/config já as tiver. Se quiser, adicionar um botão
   "Ler estrelas e salvar" na GUI.
-- OCR de nomes pode variar; a identidade usa hash do nome + comparação
-  tolerante. Nomes muito parecidos/emoji podem exigir calibração.
+- OCR de nomes pode variar; a identidade usa hash + comparação tolerante e
+  respeita sufixo numérico curto diferente (F1/F2). Emoji/nomes muito
+  diferentes do padrão podem exigir calibração; se a contagem não fechar, o
+  bot continua fail-closed (não troca).
 - Se o jogo mudar layout/diálogo, recalibrar as ROIs e capturar novos frames
   como fixtures.
-- Próxima validação: rodar o worker com as tarefas completas
-  (Treino/Construções/Coleta mapa) depois da correção do `city_button`, validar
-  uma conta com >2 estrelas em campo e corrigir o fallback do módulo Pop-ups
-  (`clear_ui`/convite de aliança) que abriu "Reabastecer Recursos"/"Centro de
-  Alianças" em quadros da cidade.
+- Próxima validação: rodar o worker final (com o guarda do X vermelho) até o
+  fim nas duas estrelas, validar uma conta com >2 estrelas em campo e
+  investigar por que Construções não abriu o painel de upgrade no
+  `rksA001`/`RKS Murok 2` (CH/pontos herdados × nível real).
 
 ---
 
@@ -688,14 +809,15 @@ topo). Os itens abaixo são **capturas PT 1280×720** com a GUI
 
 | Fase | Módulos | Entregável | Critério de aceite |
 |------|---------|------------|--------------------|
-| 0 (feita) | Sequência/prontidão/Treino + guardas | `sequence.py`, ordem no worker/GUI/CLI, readiness cobrindo todos, chaves de Treino, captcha antes de cada tarefa + no `tap_xy` + 2 leituras, popups com guarda de login/retorno honesto/between-phase, Construções MVP | `388+ testes`, `--plan`, smokes, build/release |
+| 0 (feita) | Sequência/prontidão/Treino + guardas | `sequence.py`, ordem no worker/GUI/CLI, readiness cobrindo todos, chaves de Treino, captcha antes de cada tarefa + no `tap_xy` + 2 leituras, popups com guarda de login/retorno honesto/between-phase, Construções MVP | `416+ testes`, `--plan`, smokes, build/release |
 | 1 (parcial) | Captcha + Pop-ups | Feito: guarda antes de cada tarefa e no `tap_xy`, 2 leituras negativas, frame salvo, guarda de login, retorno honesto, limpeza antes do mapa, fixture real da Forja, testes. Falta: template real de captcha, `confirm`/`claim`, fixtures de busca/Tropas/persistência, limpeza no meio da cidade | Testes + pausa/retomada ao vivo; nenhum clique no desafio; captcha real capturado |
 | 2 (MVP validado ao vivo) | Construções | MVP fail-closed: só Prefeitura + cadeia real recursiva, 1 ação/ciclo, nega gemas/speedups, para em obra/fila, confirma por timer (ícone verde), recentraliza/reaplica zoom, cooldown 300 s; testes com frames reais | Bot iniciou **Quartel 10→11** ao vivo (timer 11:10:33, sem gemas/speedups); parada em fila validada; **falta um ciclo de sucesso completo após a correção do OCR do timer** |
 | 3 | Pesquisa | Corrigir gate, capturar `research`, OCR de tecnologia/fila, negar gemas | Testes + 1 pesquisa ao vivo; fila/estado conferidos |
 | 4 | Hospital, Missões, VIP/Taverna | Capturas + OCR restrito + negação; confirmar recompensa/cura; alinhar zoom da Taverna | Testes + validação ao vivo de cada um |
 | 5 | Bárbaros, Escoteiros | `search_barbarian`, confirmar marcha, cooldown/orçamento; validar campo/`explore` | Testes + lista Tropas com marcha mista |
 | 6 | Acabamento | Calibrar leidian1 (Treino), fixtures de outra era, HUD da Aliança | Ciclo completo ao vivo nas duas farms |
-| 7 (feita) | Troca de personagens ESTRELA | `character_ui.py` + `switch_character.py` + rotação no worker + GUI (Configuração) + timeout de visita 1800 s + limiar do `city_button` 0,90 | 388 testes; roundtrip ao vivo `rksA001 ↔ RKS Murok 2` com ✓ verde; worker `--once` percorreu as 2 estrelas, voltou à primeira e encerrou; coleta da cidade do `rksA001` validada após o limiar; smokes 33/46 |
+| 7 (feita; reteste ao vivo pendente) | Troca de personagens ESTRELA | `character_ui.py` + `switch_character.py` + rotação no worker + GUI (Configuração) + timeout 1800 s + limiar `city_button` 0,90 + portão de ciclo completo/estrela ativa primeiro + endurecimento do Pop-ups (X de topo e convite sem X) + **F1/F2 quase iguais: não deduplicar cartões da mesma página e respeitar sufixo numérico curto** | 416 testes; roundtrip antigo `rksA001 ↔ RKS Murok 2` com ✓ verde; worker r13 percorreu as tarefas completas; **conta nova: leitura ao vivo confirmou 2 estrelas (17:38/17:47) após a correção F1/F2; falta validar F1 → F2 → F1 ao vivo**; smokes 35/46 |
+| 8 (feita; conferência do zoom a validar ao vivo) | Treino com zoom + layout de conta nova | `modules.train.use_zoom=true` por padrão; `TrainTask` respeita o módulo; Treino no grupo de zoom (antes de Construções); “Marcar campos de treino” e “Marcar lugar vazio” capturam na mesma vista; **referência do zoom + conferência pós-zoom + reset mapa → cidade e reaplicação (até 3×)**; “Personagens” procurado em toda a grade (conta nova: 1ª linha à direita) | 416 testes; GUI smoke 35 checks; **treino com zoom validado pelo usuário (29/12 16:55 e 17:49): 4 campos T1 iniciados**; zoom falhou às 17:40 e motivou a conferência; **falta validar a conferência/reset ao vivo**; falta reteste da troca F1/F2 após a correção |
 
 **Por que essa ordem?** Primeiro o que protege a conta (captcha/popups e negação
 de gemas nas Construções), depois os módulos que já têm fluxo/plano mais

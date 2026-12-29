@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 
 from src.tasks.switch_character import StarDiscovery, SwitchCharacterTask
+from src.vision import character_ui as ui
 from src.vision.character_ui import CharacterCard
 
 
@@ -168,6 +169,49 @@ def test_scan_all_pages_marks_incomplete_count(monkeypatch) -> None:
     assert len(disc.stars) == 2
     assert disc.expected == 3
     assert disc.complete is False
+
+
+def test_scan_all_pages_keeps_two_nearly_identical_star_names(monkeypatch) -> None:
+    """Cartões "... F1" e "... F2" na mesma página não podem virar 1 estrela.
+
+    Regressão do teste do usuário (29/12): a contagem dizia 2, mas a
+    deduplicação por semelhança/hash colapsava os dois nomes quase iguais e o
+    bot achava que a lista estava incompleta (1 de 2).
+    """
+    task = SwitchCharacterTask()
+    shot = _load("character_list_f1_f2_l0.png")
+    cards = ui.detect_character_cards(shot)
+    assert sum(1 for c in cards if c.is_star) == 2
+    ctx = _FramesCtx([shot])
+    from src.tasks import switch_character as sc
+
+    monkeypatch.setattr(sc.ui, "detect_character_cards", lambda _shot: cards)
+    monkeypatch.setattr(sc.ui, "read_star_section_count", lambda _shot: 2)
+    monkeypatch.setattr(task, "_scroll_top", lambda c, attempts=5: True)
+
+    disc = task._scan_all_pages(ctx)
+
+    assert [c.name[-2:] for c in disc.stars] == ["F1", "F2"]
+    assert disc.expected == 2
+    assert disc.complete is True
+    assert disc.active is not None and disc.active.name.endswith("F1")
+
+
+def test_find_target_card_does_not_confuse_f2_with_f1(monkeypatch) -> None:
+    task = SwitchCharacterTask()
+    shot = _load("character_list_f1_f2_l0.png")
+    cards = ui.detect_character_cards(shot)
+    target = next(c for c in cards if c.is_star and c.name.endswith("F2"))
+    ctx = _FramesCtx([shot])
+    from src.tasks import switch_character as sc
+
+    monkeypatch.setattr(sc.ui, "detect_character_cards", lambda _shot: cards)
+
+    found = task._find_target_card(ctx, target)
+
+    assert found is not None
+    assert found.name.endswith("F2")
+    assert not found.same_as(next(c for c in cards if c.is_star and c.name.endswith("F1")))
 
 
 def test_switch_to_is_noop_when_target_already_active(monkeypatch) -> None:

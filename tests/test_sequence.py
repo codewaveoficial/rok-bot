@@ -22,10 +22,10 @@ def test_cycle_order_exact() -> None:
         "popups",
         "alliance",
         "city_collect",
-        "train",
         "heal",
         "quests",
         "vip_tavern",
+        "train",
         "upgrade",
         "research",
         "scout",
@@ -85,10 +85,10 @@ def test_group_tasks_separates_phases_in_order() -> None:
     assert [t.name for t in city] == [
         "alliance",
         "city_collect",
-        "train",
         "heal",
         "quests",
         "vip_tavern",
+        "train",
         "upgrade",
         "research",
     ]

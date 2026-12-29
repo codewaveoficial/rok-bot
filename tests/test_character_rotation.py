@@ -51,6 +51,46 @@ class _SwitchStub:
         return True
 
 
+class _ScreenCtx:
+    """Ctx mínimo para o portão de ciclo (sem ADB/OCR)."""
+
+    def __init__(
+        self,
+        *,
+        city: bool = True,
+        on_map: bool = False,
+        loading: bool = False,
+        overlay: bool = False,
+        blocks: list[str] | None = None,
+    ) -> None:
+        self.city = city
+        self.on_map = on_map
+        self.loading = loading
+        self.overlay = overlay
+        self.cycle_blocks = list(blocks or [])
+
+    def shot(self, refresh: bool = False):
+        return object()
+
+    def is_loading_screen(self, shot=None) -> bool:
+        return self.loading
+
+    def is_loading_or_splash(self, shot=None) -> bool:
+        return self.loading
+
+    def is_verification(self, shot=None):
+        return (False, "")
+
+    def _looks_like_overlay(self, shot) -> bool:
+        return self.overlay
+
+    def is_in_city(self, shot=None) -> bool:
+        return self.city
+
+    def is_on_map(self, shot=None) -> bool:
+        return self.on_map
+
+
 def _worker(instance_cfg: dict | None = None) -> tuple[InstanceWorker, list[str]]:
     inst = EmulatorInstance(
         name="leidian0",
@@ -89,7 +129,12 @@ def test_init_starts_on_first_star_when_already_active() -> None:
     assert any("já está ativo" in line for line in logs)
 
 
-def test_init_switches_to_first_star_when_another_is_active() -> None:
+def test_init_starts_on_active_star_without_switching_before_tasks() -> None:
+    """A estrela já ativa roda as tarefas ANTES de qualquer troca.
+
+    A ordem começa nela e segue em círculo; a volta final é para a primeira
+    estrela da lista (rksA001), não para a que estava ativa.
+    """
     worker, logs = _worker()
     murok = _card("RKS Murok 2", active=True)
     stub = _SwitchStub(
@@ -105,34 +150,62 @@ def test_init_switches_to_first_star_when_another_is_active() -> None:
 
     worker._init_character_rotation(_Ctx(), cfg)
 
-    assert stub.switch_calls == ["rksA001"]
-    assert cfg["active_character_id"] == cfg["characters"][0]["id"]
+    assert stub.switch_calls == []
+    assert [card.name for card, _entry in worker._rotation_targets] == [
+        "RKS Murok 2",
+        "rksA001",
+    ]
+    assert cfg["active_character_id"] == cfg["characters"][1]["id"]
     assert not worker._rotation_abort
-    assert any("trocando para o primeiro" in line for line in logs)
+    assert worker._rotation_first_pair is not None
+    assert worker._rotation_first_pair[0].name == "rksA001"
+    assert any("antes de trocar" in line or "começo por ele" in line for line in logs)
 
 
-def test_init_aborts_rotation_when_first_switch_not_confirmed() -> None:
+def test_init_starts_on_active_f2_with_nearly_identical_names() -> None:
+    """Ativo = F2, nomes "... F1"/"... F2": não pode confundir com o F1."""
     worker, logs = _worker()
-    murok = _card("RKS Murok 2", active=True)
+    f1 = _card("[-FD-]fDKing F1")
+    f2 = _card("[-FD-]fDKing F2", active=True)
     stub = _SwitchStub(
-        discovery=StarDiscovery(
-            stars=[_card("rksA001"), murok],
-            active=murok,
-            expected=2,
-            complete=True,
-        ),
-        switch_ok=False,
+        discovery=StarDiscovery(stars=[f1, f2], active=f2, expected=2, complete=True)
     )
     worker.switch_task = stub
     cfg = {"city_hall": 1, "characters": [{"id": "char_1", "label": "LDPlayer", "enabled": True}]}
 
     worker._init_character_rotation(_Ctx(), cfg)
 
+    assert stub.switch_calls == []
+    assert [card.name[-2:] for card, _entry in worker._rotation_targets] == ["F2", "F1"]
+    assert worker._rotation_targets[0][1]["label"].endswith("F2")
+    assert cfg["active_character_id"] == worker._rotation_targets[0][1]["id"]
+    assert any("F2" in line and "já está ativo" in line for line in logs)
+
+
+def test_init_aborts_rotation_when_first_switch_not_confirmed() -> None:
+    worker, logs = _worker()
+    stub = _SwitchStub(
+        discovery=StarDiscovery(
+            stars=[_card("rksA001"), _card("RKS Murok 2")],
+            active=None,  # ativo normal/desconhecido: precisa trocar para a 1ª
+            expected=2,
+            complete=True,
+        ),
+        switch_ok=False,
+    )
+    worker.switch_task = stub
+    cfg = {
+        "city_hall": 1,
+        "active_character_id": "char_1",
+        "characters": [{"id": "char_1", "label": "LDPlayer", "enabled": True}],
+    }
+
+    worker._init_character_rotation(_Ctx(), cfg)
+
     assert worker._rotation_abort
     assert worker._rotation_targets == []
-    # O personagem ativo conhecido (Murok) continua sendo o config ativo.
-    assert cfg["active_character_id"] == cfg["characters"][1]["id"]
-    assert cfg["characters"][1]["label"] == "RKS Murok 2"
+    assert stub.switch_calls == ["rksA001"]
+    assert cfg["active_character_id"] == "char_1"
     assert any("não confirmei a troca" in line for line in logs)
 
 
@@ -217,6 +290,55 @@ def test_advance_aborts_when_switch_not_confirmed() -> None:
     assert worker._rotation_index == 0
 
 
+def test_rotation_starting_on_active_second_star_finishes_on_first() -> None:
+    worker, logs = _worker()
+    stub = _SwitchStub()
+    worker.switch_task = stub
+    murok = _card("RKS Murok 2", active=True)
+    worker.switch_task = _SwitchStub(
+        discovery=StarDiscovery(
+            stars=[_card("rksA001"), murok],
+            active=murok,
+            expected=2,
+            complete=True,
+        )
+    )
+    stub = worker.switch_task
+    cfg = {"city_hall": 1, "characters": [{"id": "char_1", "label": "LDPlayer", "enabled": True}]}
+    worker._init_character_rotation(_Ctx(), cfg)
+
+    # B (ativo) primeiro, A depois; nenhuma troca antes das tarefas de B.
+    assert stub.switch_calls == []
+    assert [c.name for c, _e in worker._rotation_targets] == ["RKS Murok 2", "rksA001"]
+    res = worker._advance_character_rotation(_Ctx(), cfg, "RKS Murok 2")
+    assert res == "switched"
+    assert stub.switch_calls == ["rksA001"]
+    assert cfg["active_character_id"] == cfg["characters"][0]["id"]
+
+    # Depois de A (que já é a primeira da lista), encerra na primeira.
+    res = worker._advance_character_rotation(_Ctx(), cfg, "rksA001")
+    assert res == "finished"
+    assert stub.switch_calls == ["rksA001", "rksA001"]
+    assert cfg["active_character_id"] == cfg["characters"][0]["id"]
+    # Próxima rodada (modo sem --once) recomeça pela primeira da lista.
+    assert [c.name for c, _e in worker._rotation_targets] == ["rksA001", "RKS Murok 2"]
+
+
+def test_auto_cycle_gate_requires_clean_game_screen_and_no_task_blocks() -> None:
+    worker, _logs = _worker()
+
+    assert worker._auto_cycle_incomplete_reasons(_ScreenCtx(city=True)) == []
+    assert worker._auto_cycle_incomplete_reasons(_ScreenCtx(city=False, on_map=True)) == []
+    assert worker._auto_cycle_incomplete_reasons(_ScreenCtx(loading=True))
+    assert worker._auto_cycle_incomplete_reasons(_ScreenCtx(overlay=True))
+    assert worker._auto_cycle_incomplete_reasons(_ScreenCtx(city=False, on_map=False))
+    # Bloqueios de tarefas (vista indisponível/erro) vencem até uma tela limpa.
+    reasons = worker._auto_cycle_incomplete_reasons(
+        _ScreenCtx(city=True, blocks=["Aliança (ajuda): vista da cidade indisponível"])
+    )
+    assert reasons == ["Aliança (ajuda): vista da cidade indisponível"]
+
+
 def test_sync_star_characters_reuses_config_and_orders_by_game() -> None:
     cfg = {
         "label": "Conta",
@@ -266,6 +388,23 @@ def test_sync_tolerates_ocr_name_noise_and_empty_list() -> None:
     assert sync_star_characters(cfg, []) == []
     assert cfg["characters"] == before
     assert ensure_characters(cfg) is cfg["characters"]
+
+
+def test_sync_active_picks_best_name_match_not_first_similar() -> None:
+    """Ativo F2 com nomes quase iguais: o melhor match é o F2, não o F1."""
+    cfg = {
+        "characters": [
+            {"id": "f1", "label": "[-FD-]fDKing F1", "enabled": True},
+            {"id": "f2", "label": "[-FD-]fDKing F2", "enabled": True},
+        ]
+    }
+    entries = sync_star_characters(
+        cfg,
+        ["[-FD-]fDKing F1", "[-FD-]fDKing F2"],
+        active_name="[-FD-]fDKing F2",
+    )
+    assert [e["id"] for e in entries] == ["f1", "f2"]
+    assert cfg["active_character_id"] == "f2"
 
 
 def test_worker_rotation_flags_are_off_by_default() -> None:

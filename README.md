@@ -55,12 +55,12 @@ os templates não batem.
 
 | Módulo | Status | Como funciona | Pré-requisito |
 |--------|--------|---------------|---------------|
-| **Treino** | ✅ Pronto (calibrado na leidian0) | Fluxo completo: campo → vazio → campo, tier T1–T5, TREINAR com confirmação e retry; cooldown 180 s. A prontidão agora usa as chaves reais (`archery_range`/`siege_workshop`) e exige ao menos 1 campo marcado | Marcar os 4 campos + lugar vazio na aba Treino; calibrar tiers. A leidian1 ainda está sem marcações |
+| **Treino** | ✅ Pronto (calibrado na leidian0) | Fluxo completo: campo → vazio → campo, tier T1–T5, TREINAR com confirmação e retry; cooldown 180 s. **Usa o zoom da cidade por padrão** (`modules.train.use_zoom=true`) para achar os 4 campos em qualquer lugar; a vista é aplicada antes do treino. **Confere os 4 campos contra a referência da calibração** e, se não alinhar, abre o mapa, volta à cidade e reaplica o zoom (até 3 tentativas). A prontidão usa as chaves reais (`archery_range`/`siege_workshop`) e exige ao menos 1 campo marcado | Marcar os 4 campos + lugar vazio **na mesma vista do módulo** (com zoom, por padrão) + calibrar tiers. A leidian1 ainda está sem marcações |
 | **Coletas (mapa)** | ✅ Pronto | **5 filas**, cada uma com **recurso + nível** (pode repetir o mesmo recurso, ex.: 3× Madeira). Cidade → mapa → lupa → recurso → zera o nível e sobe até o escolhido → BUSCAR → marcha; se não houver campo no nível, tenta os níveis abaixo. Antes de enviar, lê a lista **Tropas** e identifica o que já está coletando **por recurso** (barras verdes + miniaturas; "a caminho" pelo texto do alvo): envia **só as filas que faltam**; se todas as filas marcadas já estiverem ativas, volta à cidade e **hiberna** pelo tempo sorteado na faixa | Filas marcadas na aba Coletas + templates |
 | **Coleta na cidade** | ✅ Pronto | Na cidade, reconhece as bolhas de recurso (milho/comida, tora/madeira, pedra, moeda/ouro) pelo **ícone dentro do cartão** — funciona tanto com o cartão bege quanto com o branco (as bolhas pulsam) — e toca **uma vez por tipo**: no jogo, 1 toque coleta todas as bolhas daquele recurso (validado ao vivo: 3 comidas, 2 pedras, 2 madeiras e 2 ouros sumiram, um tipo por toque). Redetecta ao fim de cada passada, só repete para o que ficou e nunca clica onde a bolha já sumiu. Não confunde com setas de upgrade, treino ou balões de texto; só age com a HUD da cidade (martelo/globo) e fora da tela de login | Módulo **Coleta cidade** ligado (novo padrão: ligado; aparece em **Bot → Central → Módulos**). Não precisa capturar template |
 | **Aliança (ajuda)** | ✅ Pronto | No canto inferior direito, quando há ajuda pendente, aparece a bolha branca com o **aperto de mão** (Ajuda da Aliança) e um badge vermelho. O bot reconhece o aperto de mão pelo ícone (template embutido — não confunde com o badge vermelho do menu azul), toca **uma vez** e o jogo **ajuda todos os membros de uma vez** (toast “Você ajudou todos os membros.”); o widget some. Confirma pelo toast e/ou pelo desaparecimento do botão. Se o toque for engolido, repete uma vez; se não confirmar, **não** declara sucesso. Não abre painel nem procura “Ajudar tudo” (nessa versão o toque já ajuda todos) | Módulo **Aliança** ligado (novo padrão: ligado) e a conta estar em uma aliança. Não precisa capturar template |
-| **Pop-ups** | ✅ Pronto (sempre ativo) | Fecha X por **forma** (cinza/branco/dourado/vermelho), cor ou template; promo/loja só com **back** (validado ao vivo em “ESPECIAIS DA FORJA”); não mexe em treino/upgrade/Tropas; guarda de login; se o popup persistir, avisa e **não** declara sucesso; roda de novo antes do mapa | `close`; `confirm`/`claim` ajudam em recompensa |
-| **Personagens estrela (troca automática)** | ✅ Pronto | No jogo: **avatar → Perfil → Configurações → Personagens**. Lê os cartões da seção **PERSONAGENS ESTRELA** (estrela dourada), ignora os normais, e processa um ciclo completo em cada estrela, na ordem da lista; ao fim **reativa a primeira** e encerra a instância (o modo sequencial fecha o emulador e vai para a próxima). Cada troca é confirmada relendo a lista e exigindo o **✓ verde** no cartão do alvo; nunca clica em NÃO nem em personagem normal. Se não houver estrela/lista ilegível, não troca e segue com o ativo | Ligar **Configuração → Personagens estrela** + Tesseract. Não precisa marcar slot |
+| **Pop-ups** | ✅ Pronto (sempre ativo) | Fecha X por **forma** (cinza/branco/dourado/vermelho), cor ou template; promo/loja só com **back** (validado ao vivo em “ESPECIAIS DA FORJA”); **não clica em X da barra de eventos/topo** (nem X vermelho/claro fora de painel) e **não clica em convite de aliança sem X confiável**; não mexe em treino/upgrade/Tropas; guarda de login; se o popup persistir, avisa e **não** declara sucesso; roda de novo antes do mapa | `close`; `confirm`/`claim` ajudam em recompensa |
+| **Personagens estrela (troca automática)** | ✅ Pronto — **corrigido após teste do usuário** | No jogo: **avatar → Perfil → Configurações → Personagens**. Lê os cartões da seção **PERSONAGENS ESTRELA** (estrela dourada), ignora os normais. **Se o ativo já é estrela, começa por ele e não troca antes das tarefas**; se não é, troca para a primeira. Só avança para a próxima estrela depois de **todas as tarefas do ciclo serem avaliadas** e a tela voltar para cidade/mapa; se alguma ficar bloqueada (vista/pop-up/carregamento/exceção/coleta falha), repete no mesmo personagem (até 3×) e, se persistir, encerra sem trocar. Ao fim, **reativa a primeira da lista**, confirma o ✓ verde e encerra a instância. Cada troca exige o **✓ verde**; nunca clica em NÃO nem em personagem normal. Se não houver estrela/lista ilegível, não troca e segue com o ativo. **Nomes quase iguais (ex.: `... F1` e `... F2`) são cartões/personagens distintos**; a deduplicação só vale para o mesmo cartão reexibido após rolagem | Ligar **Configuração → Personagens estrela** + Tesseract. Não precisa marcar slot |
 | **Construções (Prefeitura)** | ⚠️ Parcial — **MVP validado ao vivo** | **Rush da Prefeitura pela cadeia real do jogo:** segue “Ir” recursivamente (ex.: Hospital 16 → Quartel 11), validando cada prédio pelo título; nunca fillers; OCR do painel real; clica **só** em “Aprimorar”, uma vez; **nunca** “Instantâneo/Acelerar/Comprar” como allow; para sem seta verde (obra/fila); confirma pelo **timer de obra** (ícone verde ancorado); recentraliza a câmera e reaplica o zoom; cooldown 300 s. **Ao vivo:** o bot iniciou o **Quartel 10→11** (timer 11:10:33, recursos caíram) sem gemas/speedups; a confirmação do timer falhou na execução (ROI) e foi corrigida/testada no frame real — falta um ciclo de sucesso completo pós-correção | Marcar Prefeitura (no zoom do módulo) + **Nível atual da Prefeitura** + Tesseract. Ver seção 3.9 do plano |
 | **Hospital** | ⚠️ Parcial | Heurística de cruz vermelha + fallback de botão azul; o ponto do Hospital ainda não é usado pelo task | `hospital` marcado + `hospital_wounded`/`heal`/`confirm` (ver plano) |
 | **Missões** | ⚠️ Parcial | Badge vermelho lateral; fallback de botão azul (risco de “Ir”) | `quest`/`daily_quest`/`chapter_quest` + `claim` (ver plano) |
@@ -85,7 +85,7 @@ No modo sequencial, o bot processa **uma instância por vez**:
 
 1. abre a instância no LDPlayer (se estiver fechada) e espera o ADB/boot;
 2. abre o Rise of Kingdoms; se aparecer **"Toque para Iniciar"**, toca para entrar;
-3. roda um ciclo da instância (ajuda → coleta cidade → treino → demais módulos → coleta);
+3. roda um ciclo da instância (ajuda → coleta cidade → módulos de cidade → coleta; o Treino fica no bloco com zoom, antes de Construções);
 4. **fecha a instância** no LDPlayer e passa para a próxima;
 5. depois de todas, sorteia um tempo entre `gather_hibernate_minutes` e
    `gather_hibernate_max_minutes`, espera com os emuladores fechados e recomeça
@@ -134,7 +134,7 @@ escolha a **FARM** no menu do topo e use as **abas principais**:
   - **✨ Ativar recomendados**: liga em um clique os módulos seguros (Pop-ups, Coleta cidade, Aliança) e os que já têm pré-requisitos (Treino se há campos/templates, Coletas se há recursos marcados)
 - **Módulos**: cards com status (Pronto/Parcial/Incompleto) de todos os módulos (Treino, Construções, Coletas, Coleta cidade, Hospital, Missões, VIP, Aliança, Pesquisa, Escoteiros, Bárbaros, Pop-ups)
   - **Pronto para rodar**: valida os pré-requisitos dos módulos ativos (farm selecionada, campos de treino, recursos de coleta, templates…) com ✔/⚠/✖. O botão **Verificar** escreve as pendências no console
-- **Treino** — marcar os 4 campos, lugar vazio, tier por prédio, calibrar ícones T1–T5
+- **Treino** — **checkbox “Usar zoom da cidade no treino”** (ligado por padrão), marcar os 4 campos, lugar vazio, tier por prédio, calibrar ícones T1–T5. Ao mudar o zoom, remarcar campos + lugar vazio na mesma vista. A captura com zoom salva a referência usada para conferir a vista depois; se os marcadores já estiverem certos, basta abrir “Marcar campos de treino” e fechar
 - **Construções** — marcar Prefeitura, Academia, Hospital, Taverna, Campo de escoteiros etc.
 - **Coletas** — **5 filas de marcha**, cada uma com **recurso** (Comida/Madeira/Pedra/Ouro) e **nível** (1–12). Marque as filas que o bot deve enviar; pode repetir o mesmo recurso (ex.: 3× Madeira) — cada fila marcada envia 1 marcha. Antes de enviar, o bot confere a lista **Tropas** e envia só as filas que ainda não estão coletando
 - **Hibernação** — faixa de pausa **mín–máx** em minutos (padrão **5–10**): a cada rodada o bot sorteia um tempo dentro da faixa. `0` desliga. Mostra também a ordem do ciclo
@@ -178,7 +178,7 @@ Cada linha do console recebe um nível automático e um ícone:
 1. `python -m src.cli --doctor` → corrija o que ele apontar
 2. `python -m src.cli --probe` → confira se a visão reconhece a tela
 3. Abra a GUI e selecione a farm
-4. Aba **Treino**: marque os 4 campos e um lugar vazio
+4. Aba **Treino**: deixe **“Usar zoom da cidade no treino”** ligado (padrão) e marque os 4 campos e um lugar vazio **na mesma vista com zoom** (o bot afasta a câmera antes de treinar)
 5. Aba **Construções**: marque a Prefeitura (e Academia/Hospital/Taverna se for usar)
 6. Aba **Coletas**: marque as **filas** que o bot deve enviar e, em cada uma,
    escolha o **recurso** (Comida/Madeira/Pedra/Ouro) e o **nível** (1 a 12). Pode
@@ -196,18 +196,20 @@ Cada rodada executa, nesta ordem:
 1. **Segurança:** verificação/captcha e pop-ups (só agem se houver algo aberto)
 2. **Ajuda da aliança**
 3. **Coleta de recursos na cidade** (bolhas)
-4. **Treino**
-5. **Demais módulos de cidade, sem zoom:** Hospital → Missões → VIP/Taverna
-6. **Módulos de cidade com zoom:** Construções → Pesquisa
-7. **Mapa:** Escoteiros → Bárbaros (se ligados)
-8. **Coleta no mapa** (a última)
+4. **Módulos de cidade, sem zoom:** Hospital → Missões → VIP/Taverna
+5. **Módulos de cidade com zoom:** **Treino** → Construções → Pesquisa
+6. **Mapa:** Escoteiros → Bárbaros (se ligados)
+7. **Coleta no mapa** (a última)
 
 **Por que:** a ajuda é 1 toque e as bolhas podem sumir quando a cidade é
-mexida; o treino vem depois da coleta (ordem pedida). Entre os “demais”,
-Hospital/Missões/VIP rodam na vista normal e Construções/Pesquisa usam zoom —
-ficam juntos no fim da cidade para o bot não ir ao mapa e voltar só para
-trocar o zoom. Escoteiros/Bárbaros usam marchas e a coleta lê a lista Tropas;
-por isso vêm antes, com orçamento/cooldown, e a coleta é sempre a última.
+mexida. Hospital/Missões/VIP rodam na vista normal; **Treino, Construções e
+Pesquisa usam zoom** e ficam juntos no fim da cidade para o bot não ficar
+alternando a câmera. O Treino entrou no grupo de zoom para achar os 4 campos em
+qualquer lugar da cidade (antes de Construções). Com os módulos ativos hoje
+(Aliança, Coleta cidade, Treino, Construções e Coleta), a ordem prática continua
+**Aliança → Coleta cidade → Treino → Construções → Coleta**. Escoteiros/Bárbaros
+usam marchas e a coleta lê a lista Tropas; por isso vêm antes, com
+orçamento/cooldown, e a coleta é sempre a última.
 
 A ordem é definida em **um lugar só** (`src/engine/sequence.py`) e usada pelo
 worker, pelos cartões da GUI, pela linha **“Ordem ativa: …”** (aba Central),
@@ -240,19 +242,47 @@ rodada:
    Personagens** (o avatar abre o perfil tanto na cidade quanto no mapa);
 2. rola a lista, confere a contagem do cabeçalho **PERSONAGENS ESTRELA** e
    coleta só os cartões com **estrela dourada** (nome por OCR e impressão
-   digital do cartão para não duplicar ao rolar). Personagens normais (estrela
-   cinza) nunca são clicados;
-3. se o primeiro da lista não for o ativo, toca no cartão → diálogo
-   **“Entrar com este personagem?”** → **SIM** (botão ciano; o **NÃO** vermelho
-   nunca é alvo) → espera o splash/login (“Toque para Iniciar”) e a cidade; o
-   pop-up **INFO → CONFIRMAR** (ex.: muralha) é confirmado pelo texto;
+   digital do cartão para não duplicar ao rolar). **Cartões distintos na mesma
+   página nunca são agrupados por semelhança de nome**; a deduplicação serve só
+   para o mesmo cartão que reaparece depois da rolagem. Personagens normais
+   (estrela cinza) nunca são clicados;
+3. **se o ativo já for uma estrela, começa por ele — sem trocar antes das
+   tarefas.** Se o ativo não for estrela (ou não estiver na lista lida), aí sim
+   toca no cartão da primeira estrela → diálogo **“Entrar com este
+   personagem?”** → **SIM** (botão ciano; o **NÃO** vermelho nunca é alvo) →
+   espera o splash/login (“Toque para Iniciar”) e a cidade; o pop-up
+   **INFO → CONFIRMAR** (ex.: muralha) é confirmado pelo texto;
 4. relê a lista e exige o **✓ verde** no cartão do alvo para considerar a troca
    feita;
-5. roda o **ciclo completo** nesse personagem (módulos ativos, com a config
-   dele);
-6. repete para cada estrela; ao terminar, **volta para a primeira**, confirma o
-   ✓ verde e encerra a instância. No modo sequencial o emulador fecha e o bot
-   vai para a próxima.
+5. roda **todas as tarefas do ciclo** nesse personagem (módulos ativos, na
+   ordem do ciclo, com a config dele);
+6. só depois de o ciclo fechar **sem tarefa bloqueada** (vista/pop-up/
+   carregamento/exceção) e a tela voltar para cidade/mapa, troca para a próxima
+   estrela; ao terminar, **volta para a primeira da lista**, confirma o ✓ verde
+   e encerra a instância. No modo sequencial o emulador fecha e o bot vai para a
+   próxima.
+
+**Ordem:** se o ativo é a 2ª estrela, a ordem fica `2ª → 1ª → … → volta à 1ª`;
+se é a 1ª, fica `1ª → 2ª → … → volta à 1ª`. A “primeira” do retorno é sempre a
+primeira da lista do jogo.
+
+**Nomes quase iguais (conta nova):** se a lista mostra `[-FD-]fDKing F1` e
+`[-FD-]fDKing F2`, são **dois personagens diferentes**. A deduplicação por
+nome/hash vale apenas para o mesmo cartão reexibido após a rolagem — não para
+dois cartões visíveis na mesma tela. O alvo, o ✓ verde e o personagem ativo
+usam essa identidade; antes o F2 era colapsado no F1 e a leitura ficava
+“2 cartões / 1 estrela”, então o bot não trocava. Um sufixo numérico curto
+diferente (`F1`/`F2`, `Murok 2`/`Murok 3`) também é tratado como personagem
+distinto; IDs longos (ex.: `Governador23444040`) continuam tolerando um dígito
+perdido pelo OCR.
+
+**Ciclo incompleto = não troca:** tarefa que não pôde nem ser avaliada (vista
+da cidade indisponível, exceção, coleta que falhou sem ser “já coletando”),
+ou tela final presa em carregamento/pop-up, **não** conta como ciclo concluído.
+O bot registra o motivo, permanece no mesmo personagem e repete as tarefas
+(`character_cycle_max_retries`, padrão **3**, com `character_retry_wait_s`,
+padrão **4 s**). Se continuar incompleto após as tentativas, **encerra a rodada
+sem trocar de personagem** — nunca troca no meio de um ciclo quebrado.
 
 **Config por personagem:** se `characters` tiver uma entrada com o mesmo nome
 (comparação tolerante a ruído de OCR), o bot usa o CH/pontos/filas/treino dessa
@@ -263,8 +293,8 @@ Estrelas fora da lista do jogo não entram na rotação.
 **Quando não troca:** sem nenhuma estrela, ou se a contagem do cabeçalho não
 fechar com os cartões lidos, o bot não troca e roda só o personagem ativo. Se a
 troca não for confirmada, ele **não** roda tarefas no personagem incerto e
-encerra a rodada; na próxima, relê a lista. A ordem é a da lista do jogo; os
-campos antigos `loops_per_character`/slots manuais não são mais usados.
+encerra a rodada; na próxima, relê a lista. Os campos antigos
+`loops_per_character`/slots manuais não são mais usados.
 
 **Tempo:** cada troca inclui carregar o reino (~1 min) e reler a lista; por isso
 o modo sequencial amplia o limite da visita para
@@ -481,7 +511,7 @@ LDPlayer. Chaves principais:
   "sequential_visit_timeout_s": 600,
   "sequential_visit_timeout_switch_s": 1800,
   "tasks": { "popups": true, "train": true },
-  "modules": { "train": { "use_zoom": false }, "upgrade": { "use_zoom": true } }
+  "modules": { "train": { "use_zoom": true }, "upgrade": { "use_zoom": true } }
 }
 ```
 
@@ -491,6 +521,17 @@ personagens, filas de coleta. Para a troca automática: `switch_characters`
 no mínimo 120 s para o carregamento do reino) e `characters` (entradas
 opcionais por personagem, casadas pelo nome). `loops_per_character` e
 `slot_index`/`tap_point` são legado e não são usados pela troca ESTRELA.
+`character_cycle_max_retries` (padrão **3**) e `character_retry_wait_s`
+(padrão **4** s) controlam as repetições quando alguma tarefa do ciclo fica
+bloqueada.
+O Treino usa `modules.train.use_zoom` (padrão **true**; a GUI tem o checkbox
+“Usar zoom da cidade no treino”) e o lugar vazio em `ui_points.empty_click`.
+Os 4 campos e o lugar vazio precisam ser marcados na mesma vista do módulo;
+`Marcar campos de treino` e `Marcar lugar vazio` já capturam com o zoom do
+Treino. A captura com zoom também grava `instances.<nome>.train_zoom_ref`
+(recortes compactos dos 4 campos, ~1 KB) — é a referência para o bot conferir
+a altura do zoom antes de treinar. Se o zoom configurado mudar, a referência
+antiga é ignorada; remarcar os campos cria uma nova.
 Exemplo comentado: `config.example.json`.
 
 Se o ADB do LDPlayer usar outra porta, defina `adb_serial_overrides`:
@@ -610,10 +651,14 @@ Checklist para entregar a um amigo/cliente:
 | Bot não fecha popup de evento/loja | X cinza/dourado fora da faixa do detector antigo | Popups de evento/loja (forja, oferta) são fechados com o **back do Android** — o bot não clica em X/botões de compra nesses painéis. Se persistir, veja `logs/popup_persistiu_*.png` e o **Teste seco** |
 | Popup de forja/loja tocava em "comprar gemas" | X por cor/forma errava o alvo dentro do painel | Corrigido: para painel promocional o bot usa só o back do Android; `clear_ui` também prefere o back nesses casos |
 | Treino rodava com a vista do mapa | `prepare_city_view` pulava o retorno à cidade quando `gather` estava ligado | Corrigido: `prepare_city_view` sempre garante a cidade e `TrainTask` confirma `is_in_city` antes de treinar (volta pelo castelo) |
+| Treino não acha os campos / clica no lugar errado depois de mudar o zoom | Pontos (campos ou `empty_click`) marcados na vista oposta à do módulo, ou Ctrl+wheel não deixou a cidade na mesma altura | Use **Treino → Marcar campos de treino** e **Marcar lugar vazio** com o checkbox de zoom no mesmo estado. Com referência salva, o bot confere os 4 campos após o zoom e, se não alinhar, abre o mapa, volta à cidade e reaplica (até 3×). Sem referência, ele renova a câmera pelo mapa antes de aplicar. Para ativar/renovar a referência, abra **Marcar campos de treino** com zoom (os marcadores precisam estar certos) |
 | 2ª/3ª fila de coleta "buga" e volta para a cidade | Conta sem vaga de marcha ou sem tropa suficiente: o botão MARCHAR fica desabilitado | Não é bug: o bot detecta, avisa "sem tropas/marcha livre; cancelando as filas restantes", fecha o painel com o back e volta à cidade. Aumente as vagas de marcha (Prefeitura/Centro de Aliança) ou reduza as filas. O `_open_search` também foi corrigido: se o painel de busca não abrir, reclica a lupa (até 3 tentativas) e retorna falha em vez de clicar às cegas no mapa |
 | Treino fica em IDLE com "condição ainda não pronta" | Falso positivo de overlay na cidade (`blue_panel` em tela escura/azulada ou convite de aliança detectado com botões azuis soltos) | Corrigido: `blue_panel` exige azul vivo; o convite de aliança exige os 2 botões colados e da mesma altura; o OCR não casa mais tokens de 1 letra com "prefeitura". Se continuar, rode `python -m src.cli --probe` e veja a linha `Tela:` |
 | Cidade lida como mapa / Coleta cidade "vista da cidade indisponível" | O botão de **mapa** da cidade casava com o template `city_button` a ~0.825 (limiar antigo 0.80) | Corrigido: limiar do `city_button` subiu para **0.90** (mapa real ~0.997); a troca de personagens também não depende de `is_in_city` (toca o avatar direto). Rode `--probe` para conferir `Tela:` |
-| Troca de personagens não abre a lista / fica voltando | OCR de "Personagens" falhou ou a tela de Configurações foi lida como Perfil (banner "Governador ...") | Corrigido: `looks_like_profile` exige "PERFIL" ou rótulos da barra do perfil; há pontos visuais de fallback para a engrenagem (1085,590) e o bloco Personagens (336,371). Veja `logs/troca_timeout_*.png` / `logs/personagem_alvo_*.png` |
+| Troca de personagens não abre a lista / fica voltando | OCR de "Personagens" falhou, layout de Configurações diferente por conta, ou a tela foi lida como Perfil (banner "Governador ...") | Corrigido: `looks_like_profile` exige "PERFIL" ou rótulos da barra do perfil; o bloco "Personagens" é procurado pelo rótulo em **toda a grade** (conta antiga: 2ª linha à esquerda; conta nova: 1ª linha à direita) — sem ponto fixo. A engrenagem ainda tem fallback visual (0.848,0.820). Veja `logs/troca_timeout_*.png` / `logs/personagem_alvo_*.png` |
+| Lista mostra "2 cartões" mas o bot diz "li 1 estrela" / não troca para o segundo | Os dois ESTRELA da conta nova têm nomes quase iguais (`... F1` e `... F2`); a deduplicação por semelhança/hash colapsava o F2 no F1 | Corrigido: cartões diferentes da mesma página nunca são deduplicados; a deduplicação só vale entre páginas (rolagem). Sufixo numérico curto diferente = personagem diferente, no alvo/✓/ativo e na escolha do match de nome. Evidência do teste: `logs/personagens_estrela_20261229_165353.png` (2 estrelas; ativo F1) e log “seção ESTRELA tem 2 cartões; li 1 estrela” |
+| Cliques estranhos no topo, “Reabastecer Recursos” ou “Centro de Alianças” durante o ciclo | `clear_ui` tocava X vermelho/branco da barra de eventos; o convite de aliança usava um X estimado mesmo sem X confiável | Corrigido: `clear_ui` valida `_close_point_allowed`/painel antes de X vermelho, X por forma e fallback; `find_invite_close` não devolve posição estimada; convite sem X não é overlay nem é clicado. A troca de personagens não usa `clear_ui` |
+| Bot trocou de personagem com tarefas puladas / tela carregando | O worker considerava “ciclo completo” mesmo com Aliança/Coleta/Treino/Construções bloqueados e a tela presa | Corrigido: tarefas bloqueadas por vista/exceção/coleta falha e tela final inválida marcam ciclo incompleto; o bot repete no mesmo personagem (até 3×) e não troca se persistir |
 | Troca demora e estoura o tempo | Carregar o reino após SIM leva ~70–90 s | `switch_wait_s` padrão **120 s** (o código usa no mínimo 120 s); com troca ligada o modo sequencial usa `sequential_visit_timeout_switch_s` (**1800 s**) |
 | Janelas do ADB piscando ao rodar o `.exe` | Subprocessos sem `CREATE_NO_WINDOW` | Corrigido: todos os subprocessos (ADB, ldconsole, workers e OCR) rodam escondidos |
 | Treino "roda duas vezes" e depois vai para a coleta | Não é treino duplicado: o ciclo seguinte reabre os 4 campos só para confirmar "já treinando" (`ícone >>`) | Agora o Treino tem **cooldown de 180s** (`task_cooldowns_s` no config) e o "desmarcar" checa a seleção só perto do campo — o 2º ciclo não reabre os campos e a coleta roda em seguida |
@@ -674,24 +719,87 @@ Detalhes, riscos e capturas na seção 3.9 do plano.
 
 **Estado atual no config:** a leidian1 está com a **Prefeitura marcada**
 (ponto `0.40625, 0.30556`, no zoom do módulo) e **Nível da Prefeitura 16**; a
-task **Construções fica desligada** (`tasks.upgrade=false`) — marque o card
-na aba Central quando quiser usá-la. O **Hospital 14→15 terminou** e o
+task **Construções está ligada** (`tasks.upgrade=true`). O **Hospital 14→15 terminou** e o
 **Quartel 10→11 está em obra** (~11 h) desde o teste ao vivo. Ao rodar
 Construções agora, o bot abre Prefeitura → “Ir” → Hospital → “Ir” → Quartel,
 vê o Quartel sem seta verde e para sem clicar em acelerar/comprar; quando o
 Quartel terminar, ele tenta o Hospital 15→16 (pode faltar recurso; nesse caso
 para com segurança).
 
-**Troca de personagens (29/12):** a **leidian0** ficou com
-`switch_characters=true` (2 estrelas: `rksA001` e `RKS Murok 2`), `switch_wait_s`
-**120** e `sequential_visit_timeout_switch_s` **1800**; a leidian1 ficou com a
-troca **desligada**. O worker real (`--serve leidian0 --only
-popups,city_collect --once`) percorreu as 2 estrelas, confirmou cada troca pelo
-✓ verde, voltou para `rksA001` e encerrou; log em
-`captures/personagens_worker_roleta_estrela_r12.log`. A descoberta/entradas
-automáticas **não são salvas** no config (a lista é relida no jogo a cada
-rodada); `characters` ainda tem só a entrada antiga. A coleta da cidade do
+**Troca de personagens (29/12):** a **leidian0** está com
+`switch_characters=true` (na conta antiga validada, 2 estrelas: `rksA001` e
+`RKS Murok 2`; na conta nova atual, `[-FD-]fDKing F1` e `F2`),
+`switch_wait_s` **120** e `sequential_visit_timeout_switch_s` **1800**; a
+leidian1 ficou com a troca **desligada**. A descoberta/entradas automáticas
+**não são salvas** no config (a lista é relida no jogo a cada rodada);
+`characters` ainda tem só a entrada antiga na conta nova. A coleta da cidade do
 `rksA001`, que falhava por um falso positivo do `city_button`, foi corrigida
-(limiar 0,90) e validada depois (5 → 0 bolhas). O módulo **Pop-ups** ainda pode
-abrir “Reabastecer Recursos” quando um convite de aliança aparece e o `clear_ui`
-procura X no topo; é um risco pré-existente do Pop-ups, não da troca.
+(limiar 0,90) e validada (5 → 0 bolhas).
+
+**Correção após o teste do usuário (13h):** o log real mostrou dois problemas:
+(1) o **Pop-ups** clicou no X claro do topo em `(1118,22)` e num X vermelho em
+`(1003,69)`, abrindo “Reabastecer Recursos” e prendendo a tela em carregamento;
+(2) o worker considerou “ciclo concluído” com Aliança/Coleta/Treino/Construções
+pulados e trocou de personagem. Corrigido: `clear_ui` só clica em X com painel
+(`_close_point_allowed`/`point_on_panel`), convite de aliança sem X confiável
+não é clicado nem conta como overlay, e **ciclo incompleto não troca** — repete
+no mesmo personagem (até 3×) e, se persistir, encerra sem trocar. Também mudou a
+ordem: **a estrela que já está ativa roda primeiro, sem troca antes das
+tarefas**; só depois de todas as tarefas avaliadas e da tela voltar para
+cidade/mapa o bot avança. Validação ao vivo (13:21): ativo `RKS Murok 2`; o bot
+não trocou antes, executou Aliança (sem ajuda pendente), Coleta cidade
+(9 → 0 bolhas), Treino (4 campos), tentou Construções e enviou a Coleta no mapa
+(3/3 marchas); **só então** trocou para `rksA001` (✓ conferido) e começou as
+tarefas dele. O teste foi interrompido por mim após essa confirmação; o guarda
+do X vermelho foi adicionado depois e está coberto por testes (o ciclo completo
+dos dois personagens com o executável final não foi reexecutado). O run anterior
+`--only popups,city_collect --once` segue como evidência de encerramento limpo
+após as 2 estrelas: `captures/personagens_worker_roleta_estrela_r12.log`.
+
+**Zoom no Treino e conta nova (29/12):** o Treino usa o **zoom da cidade por
+padrão** (`modules.train.use_zoom=true`; checkbox “Usar zoom da cidade no
+treino” na aba Treino). A task garante a cidade e aplica a vista do módulo antes
+de procurar os 4 campos; “Marcar campos de treino” e “Marcar lugar vazio”
+capturam na mesma vista do Treino. O Treino entrou no grupo de zoom, logo antes
+de Construções — com os módulos ativos hoje a ordem prática continua
+Aliança → Coleta cidade → Treino → Construções → Coleta. **Validado ao vivo
+pelo usuário na conta nova (29/12 ~16:55):** o bot aplicou o zoom, achou os 4
+campos recalibrados (Quartel, Campo de arqueiros, Estábulo, Oficina de cerco) e
+iniciou o treino T1 nos quatro. A tela de Configurações da conta nova
+(“Personagens” na 1ª linha à direita) abriu a lista; nela aparecem 2 ESTRELA
+(`[-FD-]fDKing F1` ativo e `F2`) e 1 normal.
+
+**Correção da troca na conta nova (29/12 ~17h):** o teste do usuário mostrou
+“seção ESTRELA tem 2 cartões; li 1 estrela” — o F2 era deduplicado como se
+fosse o mesmo cartão do F1 (nomes/hashes quase iguais). Corrigido: cartões
+diferentes da mesma página nunca são deduplicados; a deduplicação só ocorre
+entre páginas (rolagem); sufixo numérico curto diferente (`F1`/`F2`) identifica
+personagem diferente no alvo, no ✓ verde, no ativo e no melhor match de nome.
+Evidência/fixture: `tests/fixtures/character_list_f1_f2_l0.png`. Coberto por
+testes de visão, descoberta, alvo e rotação. A leitura ao vivo já confirmou
+**2 estrelas** (17:38:57 e 17:47:56); **falta validar ao vivo o ciclo completo
+F1 → F2 → F1**.
+
+**Conferência do zoom e recuperação (29/12 ~17:45):** no ciclo das 17:40 o
+log mostrou cliques nos pontos marcados sem abrir o menu do campo e fallbacks
+em offsets; o usuário observou a cidade fora da altura calibrada. No ciclo das
+17:49 (após reiniciar), o zoom alinhou e os 4 campos foram treinados. Para não
+depender disso, foi implementada uma conferência:
+
+- ao marcar os campos com zoom, a captura parte de uma câmera renovada
+  (**mapa → cidade**) e o zoom é aplicado sobre ela; a tela de marcação salva
+  `train_zoom_ref` (recortes 16×12 normalizados de cada campo, ~1 KB no total);
+- no runtime, depois do Ctrl+wheel o bot compara os recortes atuais com a
+  referência. Se pelo menos 2 dos 4 campos estiverem alinhados, o zoom é aceito;
+- se não alinhar, loga “Zoom NÃO confere…”, **abre o mapa, volta à cidade e
+  reaplica** (até 3 tentativas). Se ainda falhar, **não treina com a vista
+  errada**;
+- sem referência, o bot renova a câmera pelo mapa antes de aplicar o zoom e
+  avisa no log; para ativar/renovar a conferência, abra **Treino → Marcar campos
+  de treino** com o zoom ligado e confira os marcadores (se estiverem certos,
+  pode só fechar: a referência é salva).
+
+Testes novos em `tests/test_city_zoom.py` (referência, overlay de treino,
+zoom/deslocamento errado, reset e reaplicação, falha segura após 3 tentativas);
+**a conferência nova ainda não foi validada ao vivo**. 416 testes passaram e o
+GUI layout smoke tem 35 checks.

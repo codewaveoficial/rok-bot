@@ -6,10 +6,9 @@ testes travam as regras. A ordem é:
 
 1. **Segurança** — verificação/captcha e pop-ups (sempre primeiro; agem só se
    houver algo aberto).
-2. **Cidade** — ajuda da aliança → coleta de bolhas → treino → demais módulos.
-   Nos "demais", primeiro os que rodam na vista normal da cidade (hospital,
-   missões, VIP/taverna) e depois os que usam **zoom** (construções e pesquisa).
-   Assim o bot não fica aplicando/removendo zoom a cada módulo.
+2. **Cidade** — ajuda da aliança → coleta de bolhas → módulos na vista normal
+   (hospital, missões, VIP/taverna) → módulos com **zoom** (treino, construções
+   e pesquisa). Assim o bot não fica aplicando/removendo zoom a cada módulo.
 3. **Mapa** — escoteiros → bárbaros → coleta (mapa). A coleta é SEMPRE a última:
    no modo sequencial é ela que encerra a instância.
 
@@ -50,15 +49,15 @@ CYCLE_STEPS: tuple[CycleStep, ...] = (
     CycleStep("captcha", "Verificação/captcha", "security", "always"),
     CycleStep("popups", "Pop-ups", "security", "always"),
     # -- cidade ------------------------------------------------------------
-    # Ordem pedida pelo usuário: ajuda → coleta cidade → treino → demais.
+    # Ajuda → coleta cidade → demais módulos de cidade sem zoom.
     CycleStep("alliance", "Aliança", "city", "city"),
     CycleStep("city_collect", "Coleta cidade", "city", "city"),
-    CycleStep("train", "Treino", "city", "city"),
-    # Demais módulos: primeiro os que NÃO usam zoom (vista normal da cidade).
+    # Primeiro os que NÃO usam zoom (vista normal da cidade).
     CycleStep("heal", "Hospital", "city", "city"),
     CycleStep("quests", "Missões", "city", "city"),
     CycleStep("vip_tavern", "VIP/Taverna", "city", "city"),
     # Os que usam zoom ficam juntos no fim da cidade (evita alternar a vista).
+    CycleStep("train", "Treino", "city", "city"),
     CycleStep("upgrade", "Construções", "city", "city"),
     CycleStep("research", "Pesquisa", "city", "city"),
     # -- mapa --------------------------------------------------------------

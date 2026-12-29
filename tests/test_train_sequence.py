@@ -64,6 +64,8 @@ class _Ctx:
         self.logs: list[str] = []
         self.panel_closed = 0
         self.cleared = 0
+        self.zoom_calls: list[bool | None] = []
+        self.went_city = 0
 
     def size(self, screenshot=None) -> tuple[int, int]:
         return 1280, 720
@@ -106,6 +108,11 @@ class _Ctx:
         return True
 
     def prepare_city_view(self, *, zoom=None) -> bool:
+        self.zoom_calls.append(zoom)
+        return True
+
+    def go_city(self) -> bool:
+        self.went_city += 1
         return True
 
 
@@ -125,6 +132,20 @@ def test_deselect_clicks_validated_empty_point(monkeypatch) -> None:
     ctx = _Ctx(_green_city(), instance_cfg=cfg)
     TrainTask()._deselect_field(ctx)  # type: ignore[arg-type]
     assert ctx.taps == [(278, 256, "desmarcar (ponto vazio)")]
+
+
+def test_train_uses_city_zoom_by_default_and_honors_module_toggle() -> None:
+    """Treino liga o zoom por padrão; modules.train.use_zoom=false desliga."""
+    task = TrainTask()
+    ctx = _Ctx(_green_city())
+    assert task._wants_zoom(ctx) is True  # type: ignore[arg-type]
+    assert task._ensure_city_for_training(ctx) is True  # type: ignore[arg-type]
+    assert ctx.zoom_calls == [True]
+
+    ctx.config = {"modules": {"train": {"use_zoom": False}}}
+    assert task._wants_zoom(ctx) is False  # type: ignore[arg-type]
+    assert task._ensure_city_for_training(ctx) is True  # type: ignore[arg-type]
+    assert ctx.zoom_calls == [True, False]
 
 
 def test_deselect_never_clicks_marked_point_on_building(monkeypatch) -> None:

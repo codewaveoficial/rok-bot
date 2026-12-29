@@ -39,10 +39,10 @@ Por padrao o bot processa UMA instancia por vez:
 1. abre o LDPlayer da primeira farm (se estiver fechado);
 2. abre o Rise of Kingdoms e, se aparecer "Toque para Iniciar", toca para entrar;
 3. roda um ciclo na ordem: seguranca (captcha/pop-ups) -> ajuda da alianca ->
-   coleta de recursos na cidade -> treino -> hospital -> missoes -> VIP/taverna
-   -> construcoes -> pesquisa -> escoteiros -> barbaros -> coleta no mapa;
-   (construcoes e pesquisa usam zoom e ficam juntos no fim da cidade; a coleta
-   e sempre a ultima e encerra a instancia);
+   coleta de recursos na cidade -> hospital -> missoes -> VIP/taverna ->
+   treino -> construcoes -> pesquisa -> escoteiros -> barbaros -> coleta no
+   mapa; (treino, construcoes e pesquisa usam zoom e ficam juntos no fim da
+   cidade; a coleta e sempre a ultima e encerra a instancia);
 4. FECHA o emulador daquela farm e passa para a proxima;
 5. quando termina todas, sorteia um tempo entre o minimo e o maximo
    configurados, espera com os emuladores fechados e recomeca a rodada.
@@ -77,14 +77,43 @@ Troca de personagens estrela
 - O bot le no jogo: avatar > Perfil > Configuracoes > Personagens. Ele percorre
   SO os cartoes com estrela dourada (secao PERSONAGENS ESTRELA), na ordem da
   lista; personagens normais (estrela cinza) nunca sao clicados.
+- Se o personagem ativo ja for uma estrela, o bot comeca por ele e NAO troca
+  antes das tarefas. Se o ativo nao for estrela, troca para a primeira antes do
+  ciclo.
 - Em cada estrela roda o ciclo completo dos modulos ativos. Depois de passar por
   todas, volta para a primeira, confirma o ✓ verde e encerra a instancia;
   no modo sequencial o emulador fecha e o bot vai para a proxima.
 - Cada troca e confirmada relendo a lista (✓ verde no alvo). Se nao houver
   estrela ou a lista/contagem nao fechar, o bot nao troca e segue com o ativo.
   Se uma troca falhar, ele nao roda tarefas no personagem incerto.
+- Nomes quase iguais com sufixo numerico curto (ex.: "... F1" e "... F2") sao
+  personagens DIFERENTES. Cartoes distintos da mesma tela nunca sao agrupados;
+  a deduplicacao por nome/hash so vale para o mesmo cartao reexibido ao rolar.
+  Antes o F2 era colapsado no F1 e a troca ficava incompleta ("2 cartoes, 1
+  estrela"); corrigido em 29/12.
+- Ciclo incompleto (tarefa bloqueada por vista/pop-up/carregamento, excecao ou
+  coleta que falhou sem ser "ja coletando") NAO troca: o bot registra o motivo,
+  repete as tarefas no mesmo personagem (ate 3x) e, se persistir, encerra a
+  rodada sem trocar.
 - A troca nao usa slots manuais nem loops por personagem. Demora ~1 min por
   troca (carregar o reino); o limite da visita sobe para 1800 s quando ligada.
+- Pop-ups: o X vermelho/claro da barra de eventos do topo nao e mais clicado
+  (isso abria "Reabastecer Recursos"/eventos); convite de alianca sem X
+  confiavel nao e clicado. Esses cliques estranhos foram corrigidos.
+- Treino: a aba Treino tem o checkbox "Usar zoom da cidade no treino" (ligado
+  por padrao). O bot afasta a camera antes de procurar os 4 campos. Ao mudar o
+  zoom, use "Marcar campos de treino" e "Marcar lugar vazio" na mesma vista.
+  O Treino fica no grupo de zoom, logo antes de Construcoes; com os modulos
+  ativos de hoje a ordem pratica continua Alianca > Coleta cidade > Treino >
+  Construcoes > Coleta.
+- Conferencia do zoom do Treino: a captura de "Marcar campos de treino" com
+  zoom salva uma referencia dos 4 campos e parte de uma camera renovada
+  (mapa > cidade). Depois de aplicar o Ctrl+wheel, o bot compara os campos com
+  essa referencia; se nao alinhar, abre o mapa, volta para a cidade e reaplica
+  o zoom (ate 3 tentativas). Se ainda nao confirmar, ele nao treina com a vista
+  errada. Para ativar/renovar a referencia, abra "Marcar campos de treino" com
+  o zoom ligado e confira os marcadores; se estiverem certos, pode fechar.
+  Sem referencia, o bot ainda renova a camera pelo mapa antes de aplicar.
 
 Ordem e prontidao dos modulos
 -----------------------------

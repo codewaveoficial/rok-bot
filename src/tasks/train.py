@@ -30,7 +30,29 @@ class TrainTask(BaseTask):
     title = "Treinar tropas"
     templates = []
     use_layout_fallback = True
-    use_city_zoom = False
+    use_city_zoom = True
+
+    def _wants_zoom(self, ctx: TaskContext) -> bool:
+        """Zoom da cidade conforme modules.train.use_zoom (padrão: ligado)."""
+        from src.engine.modules import module_use_zoom
+
+        return module_use_zoom(getattr(ctx, "config", None) or {}, self.name)
+
+    def _ensure_city_for_training(self, ctx: TaskContext) -> bool:
+        """Garante cidade na vista certa (com ou sem zoom do módulo)."""
+        screenshot = ctx.shot(refresh=True)
+        if not ctx.is_in_city(screenshot):
+            ctx.log("Treino: não estou na cidade — voltando para a cidade...")
+            if not ctx.go_city():
+                ctx.log("Treino: não consegui voltar para a cidade — pulando o treino.")
+                return False
+            ctx.wait(0.6)
+            screenshot = ctx.shot(refresh=True)
+            if not ctx.is_in_city(screenshot):
+                ctx.log("Treino: ainda fora da cidade — pulando o treino.")
+                return False
+            ctx.log("Treino: cidade confirmada.")
+        return bool(ctx.prepare_city_view(zoom=self._wants_zoom(ctx)))
 
     def can_run(self, screenshot: np.ndarray, ctx: TaskContext) -> bool:
         if ctx.is_loading_screen(screenshot):
@@ -56,21 +78,9 @@ class TrainTask(BaseTask):
             ctx.close_train_panel()
             screenshot = ctx.shot(refresh=True)
 
-        # Garantia explícita: treino SÓ roda com a vista da cidade.
-        # Se estiver no mapa (ex.: logo após uma coleta), volta à cidade primeiro.
-        if not ctx.is_in_city(screenshot):
-            ctx.log("Treino: não estou na cidade — voltando para a cidade...")
-            if not ctx.go_city():
-                ctx.log("Treino: não consegui voltar para a cidade — pulando o treino.")
-                return False
-            ctx.wait(0.6)
-            screenshot = ctx.shot(refresh=True)
-            if not ctx.is_in_city(screenshot):
-                ctx.log("Treino: ainda fora da cidade — pulando o treino.")
-                return False
-            ctx.log("Treino: cidade confirmada.")
-
-        if not ctx.prepare_city_view(zoom=False):
+        # Garantia explícita: treino SÓ roda na cidade e na vista do módulo
+        # (com zoom por padrão, para achar os campos em qualquer lugar).
+        if not self._ensure_city_for_training(ctx):
             ctx.log("Treino: cidade não disponível.")
             return False
 

@@ -38,6 +38,8 @@ def test_group_tasks_puts_gather_on_map() -> None:
 def test_task_wants_zoom_uses_module_config() -> None:
     worker = _worker()
     task = next(t for t in worker._group_tasks({})[1] if t.name == "train")
+    assert worker._task_wants_zoom(task) is True  # Treino agora usa zoom por padrão
+    worker.config["modules"] = {"train": {"use_zoom": False}}
     assert worker._task_wants_zoom(task) is False
 
 
@@ -128,6 +130,67 @@ class _FakeCtx:
 
     def log(self, _m: str) -> None:
         pass
+
+
+def test_run_tasks_marks_cycle_block_when_city_view_unavailable() -> None:
+    """Vista indisponível não pode contar como ciclo completo para trocar."""
+    worker = _worker({"popups": True, "train": True})
+    ctx = _FakeCtx()
+    ctx.cycle_blocks = []  # type: ignore[attr-defined]
+    called: list[int] = []
+
+    class _T(_FakeTask):
+        def run(self, shot, ctx):
+            called.append(1)
+            return True
+
+    worker._ensure_view_for_task = lambda task, ctx: False  # type: ignore[method-assign]
+    acted, _city = worker._run_tasks([_T("train", "Treino")], ctx)
+
+    assert acted is False
+    assert called == []
+    assert any("vista da cidade indisponível" in b for b in ctx.cycle_blocks)
+
+
+def test_run_tasks_marks_cycle_block_on_exception() -> None:
+    worker = _worker({"popups": True, "train": True})
+    ctx = _FakeCtx()
+    ctx.cycle_blocks = []  # type: ignore[attr-defined]
+
+    class _Boom(_FakeTask):
+        def run(self, shot, ctx):
+            raise RuntimeError("boom")
+
+    worker._ensure_view_for_task = lambda task, ctx: True  # type: ignore[method-assign]
+    worker._run_tasks([_Boom("train", "Treino")], ctx)
+
+    assert any("erro (boom)" in b for b in ctx.cycle_blocks)
+
+
+def test_run_tasks_marks_cycle_block_when_gather_fails_without_skipped_reason() -> None:
+    worker = _worker({"popups": True, "gather": True})
+    ctx = _FakeCtx()
+    ctx.cycle_blocks = []  # type: ignore[attr-defined]
+
+    class _GatherFail(_FakeTask):
+        skipped_reason = None
+
+    worker._run_tasks([_GatherFail("gather", "Coleta", result=False)], ctx)
+
+    assert any("Coleta" in b and "falhou" in b for b in ctx.cycle_blocks)
+
+
+def test_run_tasks_does_not_block_gather_when_skipped_reason_is_expected() -> None:
+    worker = _worker({"popups": True, "gather": True})
+    ctx = _FakeCtx()
+    ctx.cycle_blocks = []  # type: ignore[attr-defined]
+
+    class _GatherActive(_FakeTask):
+        skipped_reason = "active_gathers"
+
+    worker._run_tasks([_GatherActive("gather", "Coleta", result=False)], ctx)
+
+    assert ctx.cycle_blocks == []
 
 
 def test_gather_success_requests_hibernation_and_stops_map_tasks() -> None:
@@ -402,10 +465,10 @@ def test_tasks_cycle_order() -> None:
         "popups",
         "alliance",
         "city_collect",
-        "train",
         "heal",
         "quests",
         "vip_tavern",
+        "train",
         "upgrade",
         "research",
         "scout",
@@ -435,10 +498,10 @@ def test_group_tasks_keeps_cycle_order_and_gather_last() -> None:
     assert [t.name for t in city] == [
         "alliance",
         "city_collect",
-        "train",
         "heal",
         "quests",
         "vip_tavern",
+        "train",
         "upgrade",
         "research",
     ]

@@ -617,14 +617,54 @@ class BotApp(ctk.CTk):
         wrap = ctk.CTkScrollableFrame(parent, fg_color="transparent")
         wrap.pack(fill="both", expand=True, padx=8, pady=8)
 
-        C.module_header(
+        head = C.module_header(
             wrap,
             "Treino de tropas",
-            "Marque os 4 campos na mesma vista da cidade (sem zoom) e um lugar VAZIO "
-            "(grama) para desmarcar sem acertar a taberna.",
+            (
+                "Marque os 4 campos e um lugar VAZIO (grama) na MESMA vista COM o zoom "
+                "do módulo — o zoom é aplicado antes de procurar os campos."
+                if zoom_on
+                else "Marque os 4 campos e um lugar VAZIO (grama) na MESMA vista SEM zoom "
+                "(vista padrão da cidade)."
+            ),
             badge="zoom ligado" if zoom_on else "zoom desligado",
             badge_color=T.GREEN if zoom_on else T.MUTED,
         )
+        self.train_zoom_badge = getattr(head, "badge_label", None)
+        self.train_zoom_subtitle = getattr(head, "subtitle_label", None)
+
+        zoom_row = ctk.CTkFrame(wrap, fg_color="transparent")
+        zoom_row.pack(fill="x", padx=6, pady=(0, 4))
+        self.train_zoom_var = ctk.BooleanVar(value=zoom_on)
+        self.train_zoom_cb = ctk.CTkCheckBox(
+            zoom_row,
+            text="Usar zoom da cidade no treino (recomendado — acha os campos em qualquer lugar)",
+            variable=self.train_zoom_var,
+            command=self._on_train_zoom_changed,
+            fg_color=T.PRIMARY,
+            hover_color=T.PRIMARY_HOVER,
+            border_color=T.BORDER,
+            text_color=T.TEXT,
+            font=ctk.CTkFont(family=T.FONT_UI, size=12, weight="bold"),
+            corner_radius=6,
+        )
+        self.train_zoom_cb.pack(anchor="w", padx=8, pady=2)
+        self.train_zoom_note = ctk.CTkLabel(
+            wrap,
+            text=(
+                "Ao mudar o zoom, use “Marcar campos de treino” e “Marcar lugar vazio” "
+                "para recalibrar os pontos na mesma vista. O lugar vazio fica salvo em "
+                "ui_points.empty_click e só o Treino usa. A captura com zoom salva uma "
+                "referência: o bot confere os 4 campos após aplicar o zoom e, se não "
+                "baterem, abre o mapa, volta à cidade e reaplica."
+            ),
+            text_color=T.MUTED,
+            wraplength=560,
+            justify="left",
+            anchor="w",
+        )
+        self.train_zoom_note.pack(anchor="w", padx=14, pady=(0, 6))
+        self._refresh_train_zoom_ui()
 
         actions = ctk.CTkFrame(wrap, fg_color="transparent")
         actions.pack(fill="x", padx=6, pady=(0, 8))
@@ -780,6 +820,55 @@ class BotApp(ctk.CTk):
         ).pack(anchor="w", padx=12, pady=(0, 10))
         self._refresh_train_tier_cal_status()
 
+    def _on_train_zoom_changed(self) -> None:
+        """Liga/desliga o zoom da cidade no Treino (salva em modules.train)."""
+        on = bool(self.train_zoom_var.get())
+        bucket = self.config_data.setdefault("modules", {}).setdefault("train", {})
+        bucket["use_zoom"] = on
+        save_config(self.config_data)
+        self._refresh_train_zoom_ui()
+        self.append_log(
+            "app",
+            "Treino: zoom da cidade "
+            + ("LIGADO" if on else "DESLIGADO")
+            + " — recalibre 'Marcar campos de treino' e 'Marcar lugar vazio' "
+            "na mesma vista.",
+        )
+
+    def _refresh_train_zoom_ui(self) -> None:
+        """Atualiza selo, subtítulo e checkbox do zoom do Treino."""
+        from src.engine.modules import module_use_zoom
+
+        on = module_use_zoom(self.config_data, "train")
+        var = getattr(self, "train_zoom_var", None)
+        if var is not None:
+            var.set(on)
+        color = T.GREEN if on else T.MUTED
+        badge = getattr(self, "train_zoom_badge", None)
+        if badge is not None:
+            try:
+                badge.configure(
+                    text=f"  {'zoom ligado' if on else 'zoom desligado'}  ",
+                    text_color=color,
+                    fg_color=T.tint(color),
+                )
+            except Exception:
+                pass
+        subtitle = getattr(self, "train_zoom_subtitle", None)
+        if subtitle is not None:
+            try:
+                subtitle.configure(
+                    text=(
+                        "Marque os 4 campos e um lugar VAZIO (grama) na MESMA vista COM o "
+                        "zoom do módulo — o zoom é aplicado antes de procurar os campos."
+                        if on
+                        else "Marque os 4 campos e um lugar VAZIO (grama) na MESMA vista "
+                        "SEM zoom (vista padrão da cidade)."
+                    )
+                )
+            except Exception:
+                pass
+
     def _build_config_module(self, parent) -> None:
         wrap = ctk.CTkScrollableFrame(parent, fg_color="transparent")
         wrap.pack(fill="both", expand=True, padx=8, pady=8)
@@ -859,7 +948,7 @@ class BotApp(ctk.CTk):
         ctk.CTkLabel(
             tips,
             text=(
-                "Na cidade sem zoom, recorte o hex flutuante de cada campo "
+                "Na cidade na vista do Treino (com zoom por padrão), recorte o hex flutuante de cada campo "
                 "(train_menu_barracks / archery / stable / siege) e o botão TREINAR "
                 "(train_confirm). Guia: src/assets/pt/LEIA-ME.txt"
             ),
@@ -1766,6 +1855,7 @@ class BotApp(ctk.CTk):
 
     def _refresh_train_panel(self) -> None:
         self._refresh_readiness()
+        self._refresh_train_zoom_ui()
         lbl = getattr(self, "train_status_label", None)
         btn_lbl = getattr(self, "train_button_status", None)
         inst = self.selected_instance()
@@ -2520,7 +2610,7 @@ class BotApp(ctk.CTk):
             self.append_log(inst.name, f"Aviso ao acordar tela: {exc}")
 
     def _capture_city_zoomed(self, inst: BlueStacksInstance, *, zoom: bool = True):
-        """Entra na cidade e captura tela. Com zoom=True aplica o zoom do bot (construções)."""
+        """Entra na cidade e captura tela. Com zoom=True aplica o zoom do bot."""
         from src.adb.win_input import focus_window
         from src.tasks.base import TaskContext
         from src.vision.matcher import TemplateMatcher
@@ -2559,7 +2649,7 @@ class BotApp(ctk.CTk):
                 f"Aplicando zoom do bot (Ctrl+wheel x{steps}, delta={wheel_delta})...",
             )
         else:
-            self.append_log(inst.name, "Captura da cidade sem zoom (treino)...")
+            self.append_log(inst.name, "Captura da cidade sem zoom do bot...")
         try:
             focus_window(inst.name)
         except Exception as exc:
@@ -2632,15 +2722,20 @@ class BotApp(ctk.CTk):
         self._calibrate_with_list(list(TRAIN_BUILDINGS), "treino", zoom=zoom)
 
     def calibrate_empty_click(self) -> None:
-        """Marca um lugar vazio na cidade (sem zoom) para desmarcar prédios."""
+        """Marca um lugar vazio na MESMA vista do Treino para desmarcar prédios."""
+        from src.engine.modules import module_use_zoom
+
         inst = self.selected_instance()
         if not inst:
             self.append_log("app", "Selecione uma farm na lista.")
             return
         self._sync_config()
+        train_zoom = module_use_zoom(self.config_data, "train")
         self.append_log(
             inst.name,
-            "Cidade sem zoom: clique numa grama VAZIA (longe de taberna/prédios). Capturando em 1s...",
+            "Cidade "
+            + ("COM zoom do Treino" if train_zoom else "SEM zoom do Treino")
+            + ": clique numa grama VAZIA (longe de taberna/prédios). Capturando em 1s...",
         )
         try:
             self.withdraw()
@@ -2660,7 +2755,7 @@ class BotApp(ctk.CTk):
                     reboot_if_needed=False,
                     log=lambda m: self.append_log(inst.name, m),
                 )
-                array = self._capture_city_zoomed(inst, zoom=False)
+                array = self._capture_city_zoomed(inst, zoom=train_zoom)
             except Exception as exc:
                 def _fail(exc: Exception = exc) -> None:
                     try:
@@ -3571,6 +3666,7 @@ class CalibrateWindow(ctk.CTkToplevel):
         self.instance = instance
         self.config_data = config_data
         self.log_fn = log_fn
+        self.capture = screenshot
         self.marker = None
         self.list_buttons: dict[str, ctk.CTkButton] = {}
         self.buildings = list(buildings) if buildings else list(BUILDINGS)
@@ -3658,6 +3754,7 @@ class CalibrateWindow(ctk.CTkToplevel):
 
         self._show_image(screenshot)
         self._refresh_list()
+        self._save_train_zoom_ref()
         self.after(50, self.lift)
         self.after(80, self.focus_force)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -3673,6 +3770,83 @@ class CalibrateWindow(ctk.CTkToplevel):
         ensure_characters(bucket)
         char = active_character(bucket)
         return char.setdefault("building_points", {})
+
+    def _zoom_capture_settings(self) -> tuple[int, int]:
+        from src.config import city_zoom_params
+
+        bucket = (self.config_data.get("instances") or {}).get(self.instance.name) or {}
+        cal = bucket.get("calibration_zoom") or {}
+        _, steps, delta = city_zoom_params(self.config_data)
+        try:
+            steps = int(cal.get("steps", steps))
+        except (TypeError, ValueError):
+            pass
+        try:
+            delta = int(cal.get("wheel_delta", delta))
+        except (TypeError, ValueError):
+            pass
+        return int(steps), int(delta)
+
+    def _save_train_zoom_ref(self, *, announce: bool = True) -> None:
+        """Salva a referência do zoom do Treino a partir da captura calibrada.
+
+        A captura de ``Marcar campos de treino`` já vem com a câmera renovada
+        (mapa → cidade) e o zoom do módulo aplicado. Guardar os recortes dos
+        campos permite ao worker conferir se a vista do treino bateu antes de
+        clicar. Se o usuário só abrir a tela e fechar, a referência dos pontos
+        já marcados é renovada; ao clicar num campo, o recorte dele é atualizado.
+        """
+        if self.title_suffix != "treino" or self.no_zoom or self.capture is None:
+            return
+        from src.vision.city_zoom import build_train_zoom_ref
+
+        bucket = self.config_data.setdefault("instances", {}).setdefault(self.instance.name, {})
+        steps, delta = self._zoom_capture_settings()
+        ref = build_train_zoom_ref(
+            self.capture, self._points(), steps=steps, wheel_delta=delta
+        )
+        if not ref.get("patches"):
+            return
+        bucket["train_zoom_ref"] = ref
+        save_config(self.config_data)
+        if announce:
+            self.log_fn(
+                self.instance.name,
+                f"Referência de zoom do Treino salva ({len(ref['patches'])} campo(s)) "
+                "— o bot confere a vista antes de treinar.",
+            )
+
+    def _update_train_zoom_patch(self, name: str, point) -> None:
+        if self.title_suffix != "treino" or self.no_zoom or self.capture is None:
+            return
+        from src.vision.city_zoom import update_train_zoom_ref_patch
+
+        bucket = self.config_data.setdefault("instances", {}).setdefault(self.instance.name, {})
+        steps, delta = self._zoom_capture_settings()
+        ref = update_train_zoom_ref_patch(
+            bucket.get("train_zoom_ref"),
+            self.capture,
+            name,
+            point,
+            steps=steps,
+            wheel_delta=delta,
+        )
+        if ref is not None:
+            bucket["train_zoom_ref"] = ref
+
+    def _remove_train_zoom_patch(self, name: str) -> None:
+        if self.title_suffix != "treino" or self.no_zoom:
+            return
+        from src.vision.city_zoom import remove_train_zoom_ref_patch
+
+        bucket = (self.config_data.get("instances") or {}).get(self.instance.name) or {}
+        if not isinstance(bucket.get("train_zoom_ref"), dict):
+            return
+        ref = remove_train_zoom_ref_patch(bucket.get("train_zoom_ref"), name)
+        if ref is not None and ref.get("patches"):
+            bucket["train_zoom_ref"] = ref
+        else:
+            bucket.pop("train_zoom_ref", None)
 
     def _first_missing(self) -> str | None:
         points = self._points()
@@ -3793,7 +3967,9 @@ class CalibrateWindow(ctk.CTkToplevel):
             self.status.configure(text=f"Falha: {error}")
             return
         self.config_data = load_config()
+        self.capture = array
         self._show_image(array)
+        self._save_train_zoom_ref()
 
     def _clear_selected(self) -> None:
         name = self.building.get()
@@ -3801,6 +3977,7 @@ class CalibrateWindow(ctk.CTkToplevel):
         points.pop(name, None)
         bucket = self.config_data.setdefault("instances", {}).setdefault(self.instance.name, {})
         bucket.setdefault("building_points", {}).pop(name, None)
+        self._remove_train_zoom_patch(name)
         save_config(self.config_data)
         self._redraw_markers()
         self._refresh_list()
@@ -3820,6 +3997,7 @@ class CalibrateWindow(ctk.CTkToplevel):
         name = self.building.get()
         points[name] = [round(nx, 4), round(ny, 4)]
         bucket.setdefault("building_points", {})[name] = points[name]
+        self._update_train_zoom_patch(name, points[name])
         save_config(self.config_data)
 
         self._redraw_markers()

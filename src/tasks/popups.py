@@ -118,22 +118,42 @@ class PopupTask(BaseTask):
 
             if looks_like_alliance_invite(screenshot):
                 invite_x = find_invite_close(screenshot)
-                if invite_x is not None:
+                if invite_x is None:
+                    # Sem X confiável NÃO clica em posição estimada: um falso
+                    # positivo já abriu o Centro de Alianças ao tocar num prédio.
                     ctx.log(
-                        f"Convite de aliança aberto — fechando em "
-                        f"({invite_x[0]},{invite_x[1]})."
+                        "Convite de aliança detectado sem X confiável — não clico; "
+                        "deixo para o próximo ciclo."
                     )
-                    ctx.tap_xy(
-                        invite_x[0],
-                        invite_x[1],
-                        "fechar convite de aliança",
-                        ignore_hud_guard=True,
-                    )
-                    ctx.wait(0.5)
-                    shot = ctx.shot(refresh=True)
-                    if not looks_like_alliance_invite(shot):
-                        ctx.log("Convite de aliança fechado.")
+                    return False
+                ctx.log(
+                    f"Convite de aliança aberto — fechando em "
+                    f"({invite_x[0]},{invite_x[1]})."
+                )
+                ctx.tap_xy(
+                    invite_x[0],
+                    invite_x[1],
+                    "fechar convite de aliança",
+                    ignore_hud_guard=True,
+                )
+                ctx.wait(0.5)
+                shot = ctx.shot(refresh=True)
+                if not looks_like_alliance_invite(shot):
+                    ctx.log("Convite de aliança fechado.")
+                    return True
+                # X não fechou: back é mais seguro que caçar X no topo da HUD.
+                try:
+                    ctx.device.back()
+                    ctx.wait(0.6)
+                    if not looks_like_alliance_invite(ctx.shot(refresh=True)):
+                        ctx.log("Convite de aliança fechado (back).")
                         return True
+                except Exception:
+                    pass
+                ctx.log(
+                    "Convite de aliança persistiu — não insisto em cliques no topo."
+                )
+                return False
         except Exception:
             pass
         # Popups de evento/loja (forja, oferta, loja): SOMENTE back do Android.

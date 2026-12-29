@@ -58,6 +58,7 @@ def test_character_tasks_override_instance_flags() -> None:
 class _FakeCtx:
     def __init__(self, *, in_city: bool, go_city_ok: bool = True) -> None:
         self.instance_cfg = {"building_points": {}}
+        self.config = {}
         self.matcher = None
         self.last_screenshot = None
         self.logs: list[str] = []

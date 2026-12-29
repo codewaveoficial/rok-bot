@@ -99,6 +99,9 @@ class InstanceWorker(threading.Thread):
         self._rotation_abort = False
         self._rotation_fallback = False
         self._rotation_discovery: StarDiscovery | None = None
+        self._rotation_canonical: list[tuple[Any, dict[str, Any]]] = []
+        self._rotation_first_pair: tuple[Any, dict[str, Any]] | None = None
+        self._cycle_incomplete_retries = 0
 
     def _task_cooldown(self, task_name: str) -> float:
         """Segundos de espera antes de repetir uma task cara (configurável)."""
@@ -311,6 +314,20 @@ class InstanceWorker(threading.Thread):
                 pass
             raise CaptchaError("captcha")
 
+    def _mark_cycle_block(self, ctx: TaskContext, reason: str) -> None:
+        """Registra uma tarefa que não pôde ser avaliada neste ciclo."""
+        try:
+            blocks = getattr(ctx, "cycle_blocks", None)
+            if blocks is None:
+                blocks = []
+                try:
+                    setattr(ctx, "cycle_blocks", blocks)
+                except Exception:
+                    return
+            blocks.append(str(reason))
+        except Exception:
+            pass
+
     def _run_tasks(self, tasks, ctx: TaskContext) -> tuple[bool, bool]:
         """Retorna (acted_any, city_acted) — city_acted ignora captcha/popups."""
         tasks = list(tasks)
@@ -329,6 +346,9 @@ class InstanceWorker(threading.Thread):
                     self._raise_if_verification(ctx)
                 if task.name in CITY and not self._ensure_view_for_task(task, ctx):
                     self.log(f"… {task.title}: vista da cidade indisponível")
+                    self._mark_cycle_block(
+                        ctx, f"{task.title}: vista da cidade indisponível"
+                    )
                     continue
                 shot = ctx.shot(refresh=True)
                 if not task.can_run(shot, ctx):
@@ -346,6 +366,15 @@ class InstanceWorker(threading.Thread):
                     self.log(f"✓ {task.title}: ação feita")
                 else:
                     self.log(f"· {task.title}: sem ação neste ciclo")
+                if (
+                    task.name == "gather"
+                    and not did
+                    and not getattr(task, "skipped_reason", None)
+                ):
+                    # Coleta habilitada (havia filas) e falhou sem ser "já
+                    # coletando/incerta": ex.: mapa não abriu. Não é um ciclo
+                    # completo para trocar de personagem.
+                    self._mark_cycle_block(ctx, f"{task.title}: falhou sem confirmar")
                 acted = did or acted
                 if task.name in CITY and did:
                     city_acted = True
@@ -372,6 +401,7 @@ class InstanceWorker(threading.Thread):
                 raise
             except Exception as exc:
                 self.log(f"Falha em {task.name}: {exc}")
+                self._mark_cycle_block(ctx, f"{task.name}: erro ({exc})")
                 self._consume_zoom_lost(ctx)
                 if getattr(ctx, "captcha_detected", False):
                     raise CaptchaError("captcha")
@@ -405,6 +435,39 @@ class InstanceWorker(threading.Thread):
         self._idle_announced = False
         self.city_view_ready = False
         self.city_zoom_on = None
+        self._cycle_incomplete_retries = 0
+
+    def _auto_cycle_end_ok(self, ctx: TaskContext) -> bool:
+        """A tela final do ciclo precisa ser cidade ou mapa jogável.
+
+        Carregando, painel/pop-up aberto, lista de personagens ou tela
+        desconhecida = ciclo incompleto; a rotação espera e repete.
+        """
+        try:
+            shot = ctx.shot(refresh=True)
+        except Exception:
+            return False
+        if shot is None:
+            return False
+        try:
+            if ctx.is_loading_screen(shot) or ctx.is_loading_or_splash(shot):
+                return False
+            if ctx.is_verification(shot)[0]:
+                return False
+            if ctx._looks_like_overlay(shot):
+                return False
+            return bool(ctx.is_in_city(shot) or ctx.is_on_map(shot))
+        except Exception:
+            return False
+
+    def _auto_cycle_incomplete_reasons(self, ctx: TaskContext) -> list[str]:
+        """Motivos para NÃO trocar de personagem ao fim deste ciclo."""
+        reasons = [str(x) for x in (getattr(ctx, "cycle_blocks", None) or [])]
+        if reasons:
+            return reasons
+        if not self._auto_cycle_end_ok(ctx):
+            return ["tela final não voltou à cidade/mapa (carregando ou painel aberto)"]
+        return []
 
     def _init_character_rotation(
         self, ctx: TaskContext, instance_cfg: dict[str, Any]
@@ -460,31 +523,68 @@ class InstanceWorker(threading.Thread):
                 names,
                 active_name=active_star.name if active_star is not None else None,
             )
-            targets = list(zip(disc.stars, entries))
-            self._rotation_targets = targets
-            self._rotation_index = 0
-            order = " → ".join(
-                str(entry.get("label") or entry.get("id")) for entry in entries
-            )
-            self.log(
-                f"Personagens: rotação ESTRELA ({len(entries)}): {order} "
-                f"→ volta a {entries[0].get('label')}."
-            )
+            canonical = list(zip(disc.stars, entries))
+            self._rotation_canonical = list(canonical)
+            self._rotation_first_pair = canonical[0]
+            first_card, first_entry = canonical[0]
+            first_label = first_entry.get("label")
 
-            first_card, first_entry = targets[0]
-            if active_star is not None and active_star.same_as(first_card):
-                instance_cfg["active_character_id"] = first_entry.get("id")
+            active_index: int | None = None
+            if active_star is not None:
+                for idx, (card, _entry) in enumerate(canonical):
+                    if active_star.same_as(card):
+                        active_index = idx
+                        break
+
+            if active_index is not None:
+                # A estrela ativa é processada ANTES de qualquer troca. A ordem
+                # segue a partir dela e, no fim, o bot volta para a primeira
+                # estrela da lista (a "primeira" do pedido).
+                rotated = canonical[active_index:] + canonical[:active_index]
+                self._rotation_targets = rotated
+                self._rotation_index = 0
+                active_entry = rotated[0][1]
+                instance_cfg["active_character_id"] = active_entry.get("id")
                 self._reset_after_switch()
+                order = " → ".join(
+                    str(entry.get("label") or entry.get("id"))
+                    for _card, entry in rotated
+                )
                 self.log(
-                    f"Personagens: {first_entry.get('label')} já está ativo "
-                    "(✓ verde) e é o primeiro da ordem — começo por ele."
+                    f"Personagens: rotação ESTRELA ({len(rotated)}): {order} "
+                    f"→ volta a {first_label}."
+                )
+                extra = (
+                    ""
+                    if active_index == 0
+                    else " (não é o primeiro da lista; começo por ele)"
+                )
+                self.log(
+                    f"Personagens: {active_entry.get('label')} já está ativo "
+                    f"(✓ verde) e é ESTRELA{extra} — rodo as tarefas dele "
+                    "antes de trocar."
                 )
                 return
 
-            who = active_star.name if active_star is not None else "desconhecido/não-estrela"
+            # Ativo normal/desconhecido: aí sim é preciso trocar para a
+            # primeira estrela antes de qualquer tarefa.
+            self._rotation_targets = list(canonical)
+            self._rotation_index = 0
+            order = " → ".join(
+                str(entry.get("label") or entry.get("id"))
+                for _card, entry in canonical
+            )
             self.log(
-                f"Personagens: ativo atual = {who}; trocando para o primeiro "
-                f"ESTRELA ({first_card.name or first_entry.get('label')})..."
+                f"Personagens: rotação ESTRELA ({len(canonical)}): {order} "
+                f"→ volta a {first_label}."
+            )
+            who = (
+                active_star.name if active_star is not None else "desconhecido/não-estrela"
+            )
+            self.log(
+                f"Personagens: ativo atual = {who}; não está entre as ESTRELAS "
+                f"lidas — trocando para a primeira "
+                f"ESTRELA ({first_card.name or first_label}) antes das tarefas..."
             )
             if self.switch_task.switch_to(ctx, first_card, verify=True):
                 instance_cfg["active_character_id"] = first_entry.get("id")
@@ -496,6 +596,8 @@ class InstanceWorker(threading.Thread):
                 return
 
             self._rotation_targets = []
+            self._rotation_canonical = []
+            self._rotation_first_pair = None
             self._rotation_abort = True
             if active_star is None and old_active_id:
                 instance_cfg["active_character_id"] = old_active_id
@@ -506,11 +608,15 @@ class InstanceWorker(threading.Thread):
         except CaptchaError:
             instance_cfg["active_character_id"] = old_active_id
             self._rotation_targets = []
+            self._rotation_canonical = []
+            self._rotation_first_pair = None
             self._rotation_ready = False
             raise
         except Exception:
             instance_cfg["active_character_id"] = old_active_id
             self._rotation_targets = []
+            self._rotation_canonical = []
+            self._rotation_first_pair = None
             self._rotation_ready = False
             raise
 
@@ -552,7 +658,10 @@ class InstanceWorker(threading.Thread):
             )
             return "switched"
 
-        first_card, first_entry = targets[0]
+        # "Primeira" = primeira da lista do jogo (não necessariamente o alvo
+        # atual, quando a rotação começou pela estrela que já estava ativa).
+        first_pair = getattr(self, "_rotation_first_pair", None) or targets[0]
+        first_card, first_entry = first_pair
         self.log(
             f"Personagens: ciclo de {current_label} concluído. Voltando ao "
             f"primeiro ESTRELA ({first_entry.get('label')})..."
@@ -564,6 +673,10 @@ class InstanceWorker(threading.Thread):
                 "encerro a rodada sem seguir no personagem incerto."
             )
             return "abort"
+        canonical = getattr(self, "_rotation_canonical", None) or []
+        if canonical:
+            # Próxima rodada (modo paralelo/sem --once) recomeça pela primeira.
+            self._rotation_targets = list(canonical)
         self._rotation_index = 0
         instance_cfg["active_character_id"] = first_entry.get("id")
         self._reset_after_switch()
@@ -824,6 +937,54 @@ class InstanceWorker(threading.Thread):
 
                 if getattr(ctx, "city_view_ready", False):
                     self.city_view_ready = True
+
+                # ---- ciclo completo DE VERDADE antes de trocar de personagem ----
+                # Tarefa bloqueada por vista/pop-up/carregamento ou exceção conta
+                # como ciclo incompleto: repete no MESMO personagem e só troca
+                # depois que todas as tarefas do ciclo foram avaliadas e a tela
+                # voltou para cidade/mapa.
+                if (
+                    self._auto_characters
+                    and self._rotation_targets
+                    and cycle_complete
+                ):
+                    reasons = self._auto_cycle_incomplete_reasons(ctx)
+                    if reasons:
+                        self._cycle_incomplete_retries += 1
+                        try:
+                            max_retries = max(
+                                1, int(self.config.get("character_cycle_max_retries", 3) or 3)
+                            )
+                        except (TypeError, ValueError):
+                            max_retries = 3
+                        lbl = str(
+                            current.get("label") or current.get("id") or "personagem"
+                        )
+                        detail = "; ".join(reasons)
+                        if self._cycle_incomplete_retries >= max_retries:
+                            self.log(
+                                f"Personagens: ciclo em {lbl} incompleto após "
+                                f"{self._cycle_incomplete_retries} tentativa(s) — "
+                                f"{detail}. Encerro a rodada SEM trocar de personagem."
+                            )
+                            self._rotation_abort = True
+                            break
+                        self.log(
+                            f"Personagens: ciclo em {lbl} incompleto — {detail}. "
+                            "NÃO troco; repito as tarefas neste personagem "
+                            f"({self._cycle_incomplete_retries}/{max_retries})."
+                        )
+                        self.idle_streak = 0
+                        self._idle_announced = False
+                        try:
+                            wait_s = float(
+                                self.config.get("character_retry_wait_s", 4) or 4
+                            )
+                        except (TypeError, ValueError):
+                            wait_s = 4.0
+                        self.stop_event.wait(max(1.0, wait_s))
+                        continue
+                    self._cycle_incomplete_retries = 0
 
                 # ---- rotação automática pelos personagens ESTRELA ----
                 # Só avança depois de um ciclo completo. `switched` continua no

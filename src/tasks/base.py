@@ -15,7 +15,7 @@ from src.adb.device import AdbDevice
 from src.vision import auto as vision_auto
 from src.vision.auto import ActionKind, AutoHit
 from src.vision.buildings import auto_locate_buildings
-from src.vision.alliance_invite import looks_like_alliance_invite
+from src.vision.alliance_invite import find_invite_close, looks_like_alliance_invite
 from src.vision.close_button import find_close_button, looks_like_promo_panel, point_on_panel
 from src.vision.layout import LAYOUT_1280x720
 from src.vision.locator import NO_LAYOUT_NAMES, Locator, Roi
@@ -59,6 +59,10 @@ class TaskContext:
     # Setado por tasks que recentralizam a cidade (ex.: Construções via
     # mapa→cidade): o worker sabe que o zoom da cidade precisa ser reaplicado.
     zoom_lost: bool = False
+    # Tarefas que não puderam nem ser avaliadas no ciclo (vista indisponível,
+    # exceção, tela presa em carregamento). A rotação ESTRELA não avança com
+    # esta lista preenchida: primeiro repete o ciclo no mesmo personagem.
+    cycle_blocks: list[str] = field(default_factory=list)
     # Espera pela HUD real do mapa após o clique no botão do mapa (boot a
     # frio pode levar ~1 min); ver go_map/_wait_map_hud.
     _MAP_HUD_TIMEOUT_S = 90.0
@@ -745,7 +749,13 @@ class TaskContext:
             ("blue_panel", self._looks_like_blue_panel),
             ("alliance_chat", self._looks_like_alliance_chat),
             ("parchment", self._looks_like_parchment_panel),
-            ("alliance_invite", looks_like_alliance_invite),
+            # Só é overlay de convite se o X confiável foi localizado. Um falso
+            # positivo dos dois botões azuis (quadros da cidade) bloqueava
+            # Aliança/Coleta/Treino e ainda podia levar a cliques no topo.
+            (
+                "alliance_invite",
+                lambda s: looks_like_alliance_invite(s) and find_invite_close(s) is not None,
+            ),
         )
         for name, check in checks:
             try:
@@ -1138,10 +1148,19 @@ class TaskContext:
                         pass
                 red_x = self.find_red_close_button(shot)
                 if red_x is not None:
-                    self.tap_xy(red_x[0], red_x[1], "X vermelho")
-                    acted = True
-                    self.wait(0.45)
-                    continue
+                    if not self._close_point_allowed(shot, red_x[0], red_x[1]):
+                        # X vermelho na barra de eventos (topo) não é fechar
+                        # painel: clicar ali abre loja/evento ("cliques
+                        # estranhos"). Só fecha se for um X de painel real.
+                        self.log(
+                            f"clear_ui: X vermelho em ({red_x[0]},{red_x[1]}) "
+                            "ignorado — faixa de eventos/HUD sem painel; não clico."
+                        )
+                    else:
+                        self.tap_xy(red_x[0], red_x[1], "X vermelho")
+                        acted = True
+                        self.wait(0.45)
+                        continue
                 if self._looks_like_alliance_chat(shot):
                     self.tap_ratio(0.50, 0.50, "recolher chat")
                     acted = True
@@ -1150,23 +1169,41 @@ class TaskContext:
                 # X por forma (cinza/branco/dourado/vermelho) — popups de evento/loja
                 shape = find_close_button(shot)
                 if shape is not None:
-                    self.tap_xy(
-                        shape.x,
-                        shape.y,
-                        f"X (forma {shape.color}, {shape.score:.2f})",
-                        ignore_hud_guard=True,
-                    )
-                    acted = True
-                    self.wait(0.45)
-                    continue
+                    if not self._close_point_allowed(shot, shape.x, shape.y):
+                        # Antes este ramo tocava o X mesmo depois do
+                        # click_auto tê-lo ignorado como "faixa de eventos".
+                        # Em teste ao vivo isso abriu "Reabastecer Recursos".
+                        self.log(
+                            f"clear_ui: X em ({shape.x},{shape.y}) ignorado — "
+                            "faixa de eventos/HUD sem painel; não clico."
+                        )
+                    else:
+                        self.tap_xy(
+                            shape.x,
+                            shape.y,
+                            f"X (forma {shape.color}, {shape.score:.2f})",
+                            ignore_hud_guard=True,
+                        )
+                        acted = True
+                        self.wait(0.45)
+                        continue
                 # Fallback seguro: X de modal (abaixo da barra de recursos/gemas)
                 nx, ny, label = CLOSE_POINTS[i % len(CLOSE_POINTS)]
-                if not (ny < 0.14 or (ny < 0.16 and nx > 0.70)):
-                    self.tap_ratio(nx, ny, label)
+                w, h = self.size(shot)
+                px, py = int(round(nx * w)), int(round(ny * h))
+                if (
+                    not (ny < 0.14 or (ny < 0.16 and nx > 0.70))
+                    and self._close_point_allowed(shot, px, py)
+                    and point_on_panel(shot, px, py)
+                ):
+                    self.tap_xy(px, py, label)
                     acted = True
                     self.wait(0.4)
                 else:
-                    self.log(f"Ignorando clique perigoso perto da HUD: {label}")
+                    self.log(
+                        f"clear_ui: fallback {label} em ({px},{py}) ignorado — "
+                        "sem painel/HUD; não clico."
+                    )
 
                 # Último recurso: back do Android — fecha popups de evento/loja
                 # empilhados (ex.: "ESPECIAIS DA FORJA" -> "Oferta Especial").
@@ -1376,7 +1413,12 @@ class TaskContext:
         return self.is_in_city()
 
     def prepare_city_view_for_marking(self, *, zoom: bool = True) -> bool:
-        """Marcação de prédios: overlay real; zoom opcional (treino marca sem zoom)."""
+        """Marcação de prédios: overlay real; zoom opcional (treino marca sem zoom).
+
+        A captura de calibração sempre parte de uma câmera renovada (mapa →
+        cidade). Assim os pontos marcados usam a mesma vista-base que o bot
+        reproduz no treino, sem herdar um zoom/pan da sessão anterior.
+        """
         shot = self.shot(refresh=True)
         if self.is_loading_screen(shot):
             self.log("Carregando — marcação adiada.")
@@ -1391,45 +1433,160 @@ class TaskContext:
         elif not self.go_city():
             self.log("Não consegui entrar na cidade para marcar.")
             return False
+        if not self._reset_city_to_default():
+            return False
         if zoom:
-            return self._apply_city_zoom()
+            return self._apply_city_zoom(fresh=True, verify=False)
         self.log("Marcação sem zoom.")
         return self.is_in_city()
 
-    def _apply_city_zoom(self) -> bool:
-        """Aplica o zoom out da cidade (Ctrl+wheel no centro, longe da HUD)."""
+    def _reset_city_to_default(self) -> bool:
+        """Abre o mapa e volta à cidade: renova a câmera para a vista padrão."""
+        self.log("Resetando câmera da cidade (mapa → cidade)...")
+        try:
+            opened = self.go_map()
+        except Exception as exc:
+            self.log(f"Aviso ao abrir o mapa para resetar a câmera: {exc}")
+            opened = False
+        self.wait(0.8)
+        if not opened:
+            try:
+                shot = self.shot(refresh=True)
+                if self.is_in_city(shot):
+                    self.log("Não consegui abrir o mapa para resetar a câmera.")
+                    return False
+            except Exception:
+                return False
+        try:
+            if not self.go_city():
+                self.log("Não consegui voltar para a cidade após resetar a câmera.")
+                return False
+        except Exception as exc:
+            self.log(f"Falha ao voltar para a cidade após resetar a câmera: {exc}")
+            return False
+        self.wait(0.7)
+        self._view_hint = "city"
+        return bool(self.is_in_city())
+
+    def _apply_city_zoom(self, *, fresh: bool = False, verify: bool = True) -> bool:
+        """Aplica o zoom out e confere a vista; se falhar, reseta e reaplica.
+
+        O Ctrl+wheel nem sempre deixa a câmera na mesma altura (foco da janela,
+        zoom anterior etc.). Quando há uma referência salva ao marcar os campos
+        de treino, comparamos os quatro recortes com essa referência. Se a
+        conferência falhar, abrimos o mapa, voltamos à cidade e reaplicamos o
+        zoom (até 3 tentativas). Sem referência, o zoom é aplicado uma vez
+        sobre a câmera renovada e o log avisa para marcar os campos.
+        """
         from src.config import city_zoom_params
+        from src.vision.city_zoom import (
+            ref_matches_settings,
+            verify_train_zoom,
+        )
 
         if not self.is_in_city():
             return False
         _, steps, delta = city_zoom_params(self.config)
-        self.log(f"Afastando camera (Ctrl+wheel x{steps})...")
-        try:
-            self.shot(refresh=True)
-            zoom_msg = self.device.zoom_out(steps=steps, wheel_delta=delta)
-            self.log(zoom_msg)
-            self.wait(0.9)
-            self.last_screenshot = None
-            # Sem clear_ui agressivo após zoom — só cancela diálogo de sair se aparecer
-            shot = self.shot(refresh=True)
-            if self.is_exit_dialog(shot):
-                self.tap_ratio(0.60, 0.60, "CANCELAR sair")
-                self.wait(0.4)
-            if self.is_on_map():
-                self.log("Zoom foi para o mapa — voltando para a cidade.")
-                self.go_city()
-            if not self.is_in_city():
-                self.log("Saiu da cidade apos zoom - recuperando.")
-                self.go_city()
-            else:
+        ref = None
+        if verify:
+            candidate = (self.instance_cfg or {}).get("train_zoom_ref")
+            if ref_matches_settings(candidate, steps=steps, wheel_delta=delta):
+                ref = candidate
+            elif isinstance(candidate, dict) and candidate.get("patches"):
+                self.log(
+                    "Referência de zoom do Treino foi capturada com outro zoom — "
+                    "não uso para conferir; remarcar campos reativa a conferência."
+                )
+        max_attempts = 3 if ref is not None else 1
+        if ref is None and not fresh:
+            # Sem referência ainda dá para normalizar a câmera: parte da vista
+            # padrão em vez de herdar um zoom/pan da sessão anterior.
+            self.log(
+                "Sem referência de zoom do Treino — resetando a câmera antes de "
+                "aplicar (marque os campos para ativar a conferência)."
+            )
+            if not self._reset_city_to_default():
+                return False
+
+        for attempt in range(1, max_attempts + 1):
+            if attempt > 1:
+                self.log(
+                    "Zoom não confere — abrindo o mapa, voltando à cidade e "
+                    f"reaplicando (tentativa {attempt}/{max_attempts})..."
+                )
+                if not self._reset_city_to_default():
+                    return False
+            self.log(f"Afastando camera (Ctrl+wheel x{steps})...")
+            try:
+                self.shot(refresh=True)
+                zoom_msg = self.device.zoom_out(steps=steps, wheel_delta=delta)
+                self.log(zoom_msg)
+                self.wait(0.9)
+                self.last_screenshot = None
+                # Sem clear_ui agressivo após zoom — só cancela diálogo de sair.
+                shot = self.shot(refresh=True)
+                if self.is_exit_dialog(shot):
+                    self.tap_ratio(0.60, 0.60, "CANCELAR sair")
+                    self.wait(0.4)
+                    shot = self.shot(refresh=True)
+                if self.is_on_map(shot):
+                    self.log("Zoom foi para o mapa — voltando para a cidade.")
+                    self.go_city()
+                    self.wait(0.5)
+                    shot = self.shot(refresh=True)
+                if not self.is_in_city(shot):
+                    self.log("Saiu da cidade apos zoom - recuperando.")
+                    self.go_city()
+                    self.wait(0.5)
+                    shot = self.shot(refresh=True)
+                if not self.is_in_city(shot):
+                    self.log(
+                        f"Zoom: não estou na cidade após aplicar "
+                        f"(tentativa {attempt}/{max_attempts})."
+                    )
+                    if attempt < max_attempts:
+                        continue
+                    self.log("Zoom não confirmado — não sigo com a vista errada.")
+                    return False
+                if ref is not None:
+                    shot = self.shot(refresh=True)
+                    check = verify_train_zoom(
+                        shot,
+                        self.instance_cfg.get("building_points") or {},
+                        ref,
+                    )
+                    if not check.ok:
+                        self.log(
+                            f"Zoom NÃO confere: {check.matched}/{check.total} campos "
+                            f"alinhados (mínimo {check.need}; {check.score_text()})."
+                        )
+                        if attempt < max_attempts:
+                            continue
+                        self.log(
+                            f"Zoom não confirmado após {max_attempts} tentativas — "
+                            "não sigo com a vista errada."
+                        )
+                        return False
+                    self.log(
+                        f"Zoom conferido: {check.matched}/{check.total} campos de "
+                        f"treino alinhados (mínimo {check.need}; {check.score_text()})."
+                    )
+                elif fresh and not verify:
+                    self.log("Zoom da cidade aplicado (captura de calibração).")
+                else:
+                    self.log(
+                        "Zoom da cidade aplicado (sem referência para conferir; "
+                        "marque os campos para ativar a conferência)."
+                    )
                 self.city_view_ready = True
                 self._zoom_applied = True
-                self.log("Zoom da cidade aplicado.")
                 self.auto_scan_buildings(overwrite=False)
-        except Exception as exc:
-            self.log(f"Zoom out falhou: {exc}")
-            return False
-        return self.is_in_city()
+                return True
+            except Exception as exc:
+                self.log(f"Zoom out falhou (tentativa {attempt}/{max_attempts}): {exc}")
+                if attempt >= max_attempts:
+                    return False
+        return False
 
     def go_map(self) -> bool:
         shot = self.shot(refresh=True)

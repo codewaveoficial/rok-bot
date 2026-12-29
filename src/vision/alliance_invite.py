@@ -92,7 +92,13 @@ def looks_like_alliance_invite(shot: np.ndarray) -> bool:
 
 
 def find_invite_close(shot: np.ndarray) -> tuple[int, int] | None:
-    """Centro do X do convite (acima à direita dos botões)."""
+    """Centro do X do convite (acima à direita dos botões).
+
+    Só devolve um ponto quando existe um X claro detectado na região. Antes
+    havia um fallback relativo (``rx+rw+90, ry-105``) que, num falso positivo do
+    detector de convite, clicou num prédio da cidade e abriu o Centro de
+    Alianças. Sem X confiável, é melhor NÃO clicar.
+    """
     h, w = shot.shape[:2]
     btns = find_invite_buttons(shot)
     if not btns:
@@ -109,6 +115,4 @@ def find_invite_close(shot: np.ndarray) -> tuple[int, int] | None:
             best = hit
     if best is not None:
         return int(best.x), int(best.y)
-
-    # Sem X detectado: posição relativa ao botão da direita (layout do convite)
-    return int(rx + rw + 90), int(ry - 105)
+    return None

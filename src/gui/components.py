@@ -279,17 +279,22 @@ def module_header(
         anchor="w",
     ).pack(side="left")
     if badge:
-        pill(row, badge, badge_color).pack(side="right")
+        badge_label = pill(row, badge, badge_color)
+        badge_label.pack(side="right")
+        # Referência para telas que atualizam o selo dinamicamente (ex.: Treino).
+        head.badge_label = badge_label  # type: ignore[attr-defined]
 
     if subtitle:
-        ctk.CTkLabel(
+        subtitle_label = ctk.CTkLabel(
             head,
             text=subtitle,
             text_color=T.MUTED,
             wraplength=560,
             justify="left",
             anchor="w",
-        ).pack(anchor="w", pady=(4, 12))
+        )
+        subtitle_label.pack(anchor="w", pady=(4, 12))
+        head.subtitle_label = subtitle_label  # type: ignore[attr-defined]
     return head
 
 
