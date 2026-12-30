@@ -9,9 +9,12 @@ import cv2
 from src.tasks.upgrade import UpgradeTask
 from src.vision.upgrade_flow import (
     ActionButton,
+    building_for_name,
     classify_upgrade_panel,
     find_build_timer,
     find_radial_green_button,
+    parse_title,
+    read_panel_title,
     read_upgrade_panel,
 )
 
@@ -217,3 +220,161 @@ def test_can_run_requires_point_and_target() -> None:
     ctx.instance_cfg["building_points"] = {"city_hall": [0.46, 0.34]}
     ctx.instance_cfg["city_hall"] = 25
     assert task.can_run(ctx.shot(), ctx) is False  # type: ignore[arg-type]
+
+
+def test_building_names_from_user_list_are_recognized() -> None:
+    """Lista de 30/12: o jogo mostra "Taberna" (com B) e "Pedreira"; antes o
+    mapa só tinha "taverna" (com V) e não conhecia Pedreira/Fazenda/etc."""
+    cases = {
+        "Taberna": "tavern",
+        "Taverna": "tavern",
+        "Pedreira": "quarry",
+        "Fazenda": "farm",
+        "Madeireira": "lumber_mill",
+        "Serraria": "lumber_mill",
+        "Mina de Ouro": "gold_mine",
+        "Muralha": "wall",
+        "Armazém": "storehouse",
+        "Quartel": "barracks",
+        "Estábulo": "stable",
+        "Campo de Arqueiros": "archery_range",
+        "Oficina de Cerco": "siege_workshop",
+        "Hospital": "hospital",
+        "Academia": "academy",
+        "Centro de Aliança": "alliance_center",
+        "Posto de Comércio": "trading_post",
+        "Campo de Escoteiros": "scout_camp",
+    }
+    for pt, building in cases.items():
+        assert building_for_name(pt) == building, pt
+    assert parse_title("Aprimorar Taberna para o nível 6") == ("tavern", 6)
+    assert parse_title("Aprimorar Pedreira para o nível 6") == ("quarry", 6)
+    assert parse_title("Aprimorar Fazenda para o nível 7") == ("farm", 7)
+
+
+def test_taberna_and_pedreira_panels_classify_as_expected() -> None:
+    ir = ActionButton("ir", 862, 574, "Ir")
+    panel = classify_upgrade_panel(
+        "Aprimorar Taberna para o nível 6", [ir], "Nível 6 Pedreira"
+    )
+    assert panel.building == "tavern"
+    assert panel.target_level == 6
+    assert panel.state == "ir"
+
+    allow = ActionButton("allow", 989, 590, "Aprimorar")
+    ready = classify_upgrade_panel(
+        "Aprimorar Pedreira para o nível 6", [allow], "Nível 5 → 6"
+    )
+    assert ready.building == "quarry"
+    assert ready.target_level == 6
+    assert ready.state == "ready"
+
+
+def test_full_requirements_table_matches_user_list() -> None:
+    from src.planner.city_hall import full_requirements
+
+    def mapping(n: int) -> dict[str, int]:
+        return {p.building: p.level for p in full_requirements(n)}
+
+    assert mapping(2) == {
+        "lumber_mill": 1,
+        "archery_range": 1,
+        "scout_camp": 1,
+    }
+    assert mapping(6) == {
+        "quarry": 5,
+        "tavern": 5,
+        "wall": 5,
+        "scout_camp": 5,
+    }
+    assert mapping(7) == {
+        "quarry": 6,
+        "tavern": 6,
+        "wall": 6,
+        "storehouse": 6,
+    }
+    assert mapping(17) == {
+        "quarry": 16,
+        "tavern": 16,
+        "wall": 16,
+        "farm": 16,
+        "barracks": 16,
+        "hospital": 16,
+    }
+    assert mapping(25) == {
+        "quarry": 24,
+        "tavern": 24,
+        "wall": 24,
+        "gold_mine": 24,
+        "trading_post": 24,
+    }
+    # Todos os alvos 2..25 existem, sem repetição, no nível alvo-1 (conforme a
+    # lista: Quarry/Tavern/Muralha e os demais prédios exigidos).
+    for target in range(2, 26):
+        items = full_requirements(target)
+        ids = [p.building for p in items]
+        assert ids, target
+        assert len(ids) == len(set(ids)), target
+        assert all(p.level == target - 1 for p in items), (target, items)
+
+
+def test_live_prefeitura_6_to_7_title_is_read_with_tight_roi() -> None:
+    """Frame ao vivo de 30/12: a ROI larga volta vazia; a estreita lê o título."""
+    shot = _load("upgrade_cityhall_6to7_live.png")
+    title = read_panel_title(shot)
+    assert "prefeitura" in title and "nivel 7" in title
+    panel = read_upgrade_panel(shot, title=title)
+    assert panel.building == "city_hall"
+    assert panel.target_level == 7
+    assert panel.state == "ir"
+
+
+def test_stale_config_is_corrected_from_panel_and_chain_is_validated() -> None:
+    """Config da leidian1 dizia CH16, mas o painel ao vivo mostra Prefeitura
+    nv.6 → 7. O bot corrige em memória e valida a cadeia contra a lista
+    completa da Prefeitura: um Hospital (fora de quarry/tavern/wall/storehouse
+    para o CH7) não pode ser seguido."""
+    ctx = _ChainCtx(
+        frames=[
+            _load("upgrade_cityhall_6to7_live.png"),  # Prefeitura 6→7 (Ir)
+            _load("upgrade_cityhall_ir_to_hospital_radial_l1.png"),  # após Ir
+            _load("upgrade_panel_ready_hospital_l1.png"),  # Hospital (fora da lista do CH7)
+        ],
+        radial_pref=_load("upgrade_cityhall_radial2_l1.png"),
+    )
+    ok = UpgradeTask().run(ctx.shot(), ctx)  # type: ignore[arg-type]
+    assert ok is False
+    joined = "\n".join(ctx.logs)
+    assert "config diz CH 16" in joined
+    assert "Prefeitura nv.6 → 7" in joined
+    assert "requisitos completos p/ Prefeitura nv.7" in joined
+    assert "quarry nv.6" in joined and "tavern nv.6" in joined
+    assert "storehouse nv.6" in joined
+    assert "hospital" in joined and "NÃO está nos requisitos completos" in joined
+    assert "fail-closed" in joined
+    # Não clicou em Aprimorar nenhum prédio.
+    assert not any(l == "Aprimorar (seguro)" for _x, _y, l in ctx.taps)
+
+
+def test_ir_can_open_prerequisite_panel_directly_without_radial() -> None:
+    """30/12: o Ir da Taberna pode abrir o painel da Pedreira direto, sem seta."""
+    ctx = _ChainCtx(
+        frames=[
+            _load("upgrade_panel_ir_l1.png"),  # Prefeitura 16→17 (Ir)
+            _load("upgrade_panel_ready_hospital_l1.png"),  # após Ir: painel direto
+            _load("upgrade_after_start_hospital_l1.png"),  # após Aprimorar
+        ],
+        radial_pref=_load("upgrade_cityhall_radial2_l1.png"),
+    )
+    ok = UpgradeTask().run(ctx.shot(), ctx)  # type: ignore[arg-type]
+    assert ok is True
+    assert any(
+        "painel do pré-requisito direto (sem seta verde)" in line
+        for line in ctx.logs
+    )
+    assert any("Ir abriu hospital nv.15" in line for line in ctx.logs)
+    assert sum(1 for _x, _y, l in ctx.taps if l == "Aprimorar (seguro)") == 1
+    # Não havia seta de pré-requisito: nenhum toque nesse rótulo.
+    assert not any(
+        l == "seta nível (pré-requisito)" for _x, _y, l in ctx.taps
+    )

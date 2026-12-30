@@ -66,6 +66,7 @@ class _Ctx:
         self.cleared = 0
         self.zoom_calls: list[bool | None] = []
         self.went_city = 0
+        self.train_skip_fields: set[str] = set()
 
     def size(self, screenshot=None) -> tuple[int, int]:
         return 1280, 720
@@ -258,3 +259,36 @@ def test_run_primes_each_field_and_cleans_before_start(monkeypatch) -> None:
     assert clears == [None]  # limpeza inicial antes do loop
     assert primes == [("barracks", "Quartel"), ("archery_range", "Campo de arqueiros")]
     assert any("Treino: verificando 2 campo(s)" in m for m in ctx.logs)
+
+
+def test_run_skips_fields_without_location_confirmation(monkeypatch) -> None:
+    """Campo sem confirmação de localização não é clicado; os outros seguem."""
+    task = TrainTask()
+    cfg = {
+        "building_points": {
+            "barracks": [0.6682, 0.6202],
+            "archery_range": [0.5636, 0.4465],
+        }
+    }
+    ctx = _Ctx(SHOT, instance_cfg=cfg)
+    ctx.train_skip_fields = {"barracks"}
+    clears: list[object] = []
+    primes: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        task, "_clear_field_ui", lambda c, near=None: clears.append(near)
+    )
+
+    def fake_prime(c, building, label, near, city_shot):
+        primes.append((building, label))
+        return None, None
+
+    monkeypatch.setattr(task, "_prime_field", fake_prime)
+
+    assert task.run(SHOT, ctx) is False  # type: ignore[arg-type]
+    assert clears == [None]
+    assert primes == [("archery_range", "Campo de arqueiros")]
+    assert any(
+        "pulando campo(s) sem confirmação de localização" in m and "Quartel" in m
+        for m in ctx.logs
+    )
+    assert any("Quartel: sem confirmação de localização" in m for m in ctx.logs)

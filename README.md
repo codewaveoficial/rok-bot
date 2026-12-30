@@ -837,10 +837,10 @@ Correções:
 - **Fechar o modal:** o fechamento agora tenta primeiro o **back do Android**
   (não clica em HUD/eventos) e, se preciso, o **X do cabeçalho do “Novas
   tropas”**, confirmado pelo título via OCR e detectado na faixa superior
-  direita (ou na coordenada do modal); o detector genérico de X continua como
-  último recurso. Se todas as filas foram puladas por falta de tropas, a task
-  marca `skipped_reason="no_troops"` para o worker não repetir o ciclo como
-  falha.
+  direita (ou na coordenada do modal); o `clear_ui` fica como último recurso
+  (30/12: o X genérico da barra de eventos deixou de ser clicado — ver a seção
+  de 30/12). Se todas as filas foram puladas por falta de tropas, a task marca
+  `skipped_reason="no_troops"` para o worker não repetir o ciclo como falha.
 - **Recurso bloqueado:** no F2 em Idade do Bronze, **Pedra e Ouro estão
   cinzas** no Search; tocar em Pedra não muda a aba (o painel continua em
   “Bárbaros”). Antes de clicar, o bot mede saturação/pixels coloridos do ícone
@@ -861,3 +861,113 @@ validada no frame real do seu teste. **Falta rodar o worker completo depois
 dessas travas** (a coleta com tropas disponíveis segue igual). Testes novos em
 `tests/test_gather_guards.py`; 430 testes passaram e o GUI layout smoke tem 35
 checks.
+
+**Correções do run longo e validação ao vivo (30/12):** a revisão do run de
+29/12 (20:25–22:03) está em `logs/evidencias_20261229/revisao_20261229.md`.
+Correções aplicadas:
+
+- **Recurso bloqueado (falso positivo da Madeira):** a cor passou a ser medida
+  no **centro real do ícone** devolvido pelo template (`hit −20 px` no y), não
+  na coordenada fixa de layout (~21 px à direita). Limiares novos: saturação
+  < 70 **ou** pixels coloridos < 45% = bloqueado. Medido ao vivo na leidian1
+  (30/12): Madeira saturação 128 / 81% (liberada); Pedra 36 / 17% e Ouro
+  46 / 30% (cinzas, bloqueados de verdade). Depois do toque, o bot confere que
+  o **BUSCAR acompanhou o ícone** (Madeira → BUSCAR em x=641 para ícone em
+  638); se não acompanhar, não segue no painel errado.
+- **Fechamento do “Novas tropas”:** o detector de painel agora exige sinal
+  forte (estrutura do painel ou título/texto por OCR); o cinza/amarelo na
+  âncora do MARCHAR não conta sozinho. Em várias capturas reais o detector
+  antigo dava falso positivo (mapa, cidade, login, busca). O X do cabeçalho é
+  guardado antes do back e o fechamento é confirmado com polling (~2 s); o X
+  genérico da barra de eventos não é mais clicado. **Validado ao vivo** na
+  leidian1 (30/12 12:14): modal real com 2.750/9.500 tropas → back → mapa; o
+  detector antigo ainda dizia “painel aberto”, o novo aceitou o fechamento.
+- **Marcha enviada:** `_await_march_sent` usa o mesmo sinal forte + HUD do
+  mapa. O mapa real da leidian1 (que tem blob amarelo perto da âncora do
+  MARCHAR) podia fazer o detector antigo dizer “painel aberto” e repetir o
+  clique; agora confirma o envio no mapa.
+- **Tutorial “Conselheiro” (BUSCAR sem card):** na leidian1, ao achar o
+  primeiro ponto de recurso, o jogo cobre o card com um tutorial de 4 passos
+  (seta “>” em ~1065,662); o card com REUNIR só aparece depois. O bot detecta
+  “Conselheiro” por OCR no cabeçalho e avança a seta (até 8 toques) enquanto
+  espera o card. **Validado ao vivo:** 4 toques → card “Nível 2 Campo
+  Madeireiro” → REUNIR. Fixtures `gather_advisor_leidian1.png` e
+  `gather_card_leidian1.png`.
+- **HUD do mapa após a marcha:** `_ensure_on_map` exige a HUD real
+  (lupa/castelo), espera até 3 s, tenta limpar overlay e só então reabre o
+  mapa; entre filas tenta mais uma vez; se a lupa for recusada por HUD ausente,
+  recupera o mapa e tenta de novo. Falhas salvam
+  `reunir_debug_mapa_nao_confirmado.png`, `..._mapa_perdido_entre_filas.png`,
+  `..._go_city_falhou.png` ou `..._search_nao_abriu.png`.
+- **Treino (conferência/localização):** com a referência do zoom, a tentativa
+  1 só aplica e confere; se falhar, **reseta mapa → cidade e reaplica** antes
+  de localizar (a localização só roda da tentativa 2 em diante). A busca fica
+  na área jogável (0,12–0,88 w × 0,16–0,82 h) e exige score individual
+  ≥ 0,60, média ≥ 0,70, mínimo 2 campos e posições distintas; os pontos são
+  revalidados numa captura nova. Campo sem confiança é **pulado**
+  (`train_skip_fields` / `train_unconfirmed_fields`, por personagem em
+  memória) em vez de clicar no ponto antigo; a pendência força novo
+  reset+localização no ciclo seguinte. Pontos só são atualizados para campos
+  confirmados. **Ainda falta validar o Treino ao vivo depois dessas mudanças.**
+- **Painel de treino antes de TREINAR:** valida o painel, os tiers T1…T5 no
+  layout esperado (T1 em 630,175; TREINAR em 989,590; tolerância ~70×43 px) e
+  o botão TREINAR (template forte ≥ 0,80 ou centro no layout). O painel errado
+  de 20:37 (T1 em 772,161 / TREINAR em 740,557) é abortado sem cliques
+  (`treino_painel_layout_*.png`). T2 antigo com `train_confirm` 0,84 continua
+  aceito pelo template.
+
+**Evidências (30/12):** fixtures novos `gather_search_leidian1_live.png`,
+`gather_search_leidian1_wood.png`, `gather_search_leidian1_stone.png`,
+`gather_map_leidian1.png`, `gather_advisor_leidian1.png`,
+`gather_card_leidian1.png`, `gather_troops_available_l1.png` e
+`train_panel_archery_ok.png`; capturas ao vivo em `logs/r46_live_*.png`.
+Testes: `tests/test_gather_guards.py` (25), `tests/test_train_panel.py` (7),
+`tests/test_city_zoom.py` (24); **469 testes passaram** e o GUI layout smoke
+tem 35 checks. Executável e release de 30/12 validados em pasta limpa.
+
+**Construções — cadeia completa da Prefeitura (30/12):** no teste do usuário,
+o bot abriu a Prefeitura (pede Muralha), foi para a Muralha (pede Taberna), foi
+para a Taberna — e fechou/pulou. O log mostrou
+`título do pré-requisito não reconhecido` no 3º painel. Causas e correções:
+
+- **Nomes dos prédios:** o jogo mostra **“Taberna”** (com B) e **“Pedreira”**;
+  o mapa `BUILDING_PT` só tinha `"taverna"` (com V) e não conhecia Pedreira,
+  Fazenda, Madeireira nem Mina de Ouro. Todos os nomes da lista do usuário
+  foram adicionados (Taberna/Taverna, Pedreira, Fazenda, Madeireira/Serraria,
+  Mina de Ouro), além dos que já existiam. Validado ao vivo: o painel real
+  “Aprimorar Taberna para o nível 6” (+ “Ir” para “Nível 6 Pedreira”) passou a
+  ser reconhecido.
+- **Lista completa por nível da Prefeitura:** a tabela fornecida pelo usuário
+  (Lv.2–25, incluindo os pré-requisitos transitivos) virou
+  `full_requirements` em `src/data/city_hall.json` e `full_requirements()` em
+  `src/planner/city_hall.py`. O `UpgradeTask` loga a lista completa do alvo
+  (ex.: CH 7 → quarry, tavern, wall, storehouse) e **valida cada prédio da
+  cadeia** contra ela; se um “Ir” abrir um prédio fora da lista, para com
+  `fail-closed` e salva `upgrade_fora_dos_requisitos_*.png` em vez de subir o
+  prédio errado. A lista direta do planner continua sendo usada para o rush.
+- **Nível da Prefeitura defasado no config:** a leidian1 estava configurada
+  como **CH 16**, mas o jogo mostrava **Prefeitura nv.6 → 7**. O bot agora lê o
+  alvo do painel e corrige o nível em memória (log “config diz CH 16, mas o
+  painel mostra…”), recalculando as listas; o `config.json` da leidian1 foi
+  corrigido para **6** (instância e personagem ContaTeste). A leidian0 segue
+  com o valor configurado e será corrigida em memória quando o painel for
+  legível (o campo é editável em Personagens).
+- **Título ilegível/banner:** o título agora é lido primeiro numa faixa mais
+  estreita (a ROI larga voltava vazia em capturas ao vivo) e o painel é
+  esperado por ~10 s; banners de evento (“destruiu Bandeira”) podem cobrir o
+  título por alguns segundos. Em falha, o log mostra o OCR bruto e salva
+  `upgrade_titulo_nao_reconhecido_*.png` / `upgrade_painel_sem_titulo_*.png`.
+- **Depois do “Ir”:** o bot aceita tanto o **painel do pré-requisito aberto
+  direto** (sem seta verde, ex.: Taberna → Pedreira) quanto a **seta verde**
+  (com polling de até 12 s); não clica às cegas e não confunde o painel antigo
+  com ciclo.
+- **Validação ao vivo (30/12):** num dry-run com o `UpgradeTask` real
+  (bloqueando o toque em “Aprimorar”), o bot percorreu **Prefeitura 6→7 →
+  Muralha 6 → Taberna 6**, reconheceu a Taberna e clicou em “Ir”; os painéis
+  reais e a lista completa foram lidos. O passo seguinte (Pedreira) não foi
+  confirmado ao vivo por causa de banner de evento/decoração no meio do teste;
+  nenhuma obra foi iniciada. Testes novos em `tests/test_upgrade_flow.py`
+  cobrem os nomes, a classificação Taberna/Pedreira, a tabela completa, o
+  título ao vivo, a correção de config e o painel direto. Fixtures:
+  `upgrade_cityhall_6to7_live.png`; capturas em `logs/r48_chain*.png` e
+  `logs/evidencias_20261230/`.

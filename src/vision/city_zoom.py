@@ -43,8 +43,21 @@ MIN_CORR = 0.40
 MIN_MATCHES = 2
 REF_VERSION = 1
 RELOCATE_RADIUS_PX = 140
-RELOCATE_MIN_SCORE = 0.45
+# Limiares calibrados com o run de 29/12 e os fixtures (ver
+# logs/evidencias_20261229/revisao_20261229.md):
+# - F2 (city_zoom_f2_l0.png): 0.738/0.908/0.631/0.630 -> mín 0.630, média 0.727.
+# - 19:25 (após reset+reaplicar): 0.77/0.93/0.66/0.68 -> mín 0.66, média 0.76.
+# - 20:37: Quartel 0.53; 20:50: Quartel 0.50 em (577,74) (HUD) e Arqueiros 0.59;
+#   21:27: Quartel 0.50; 21:43: Quartel 0.49 e Arqueiros 0.59 -> todos rejeitados.
+RELOCATE_MIN_SCORE = 0.60
+RELOCATE_MIN_MEAN_SCORE = 0.70
+# Com 4 campos, um único acerto não é localização confiável (o verificador de
+# zoom também exige 2); para referências de 1 campo o mínimo é 1.
+RELOCATE_MIN_FIELDS = 2
 RELOCATE_MIN_SEPARATION_PX = 30
+# Área jogável da cidade em frações (x0, y0, x1, y1). Exclui a barra de
+# recursos/topo (20:50 aceitou "Quartel" em y=74 = 0.10h) e as bordas/painéis.
+PLAYABLE_AREA_RATIO = (0.12, 0.16, 0.88, 0.82)
 
 FIELD_LABELS: dict[str, str] = {
     "barracks": "Quartel",
@@ -81,10 +94,26 @@ class FieldRelocation:
     deltas: dict[str, tuple[int, int]] = field(default_factory=dict)
     total: int = 0
     source: str = "local"
+    reason: str = ""
+    mean_score: float = 0.0
 
-    def summary(self) -> str:
+    @property
+    def partial_ok(self) -> bool:
+        """Há campos confiáveis suficientes para treinar só os confirmados?
+
+        Cada campo em ``pixels`` passou do mínimo individual e está na área
+        jogável; a média deles precisa passar do mínimo. Os campos ausentes
+        são pulados pelo treino (nunca clicados no ponto antigo).
+        """
+        if self.total <= 0 or not self.pixels:
+            return False
+        need = min(RELOCATE_MIN_FIELDS, self.total)
+        return len(self.pixels) >= need and self.mean_score >= RELOCATE_MIN_MEAN_SCORE
+
+    def summary(self, fields: Iterable[str] | None = None) -> str:
+        names = list(self.pixels) if fields is None else [n for n in fields if n in self.pixels]
         parts = []
-        for name in self.pixels:
+        for name in names:
             px, py = self.pixels[name]
             dx, dy = self.deltas.get(name, (0, 0))
             label = FIELD_LABELS.get(name, name)
@@ -93,12 +122,32 @@ class FieldRelocation:
             )
         return "; ".join(parts)
 
+    def score_text(self) -> str:
+        """Pontuação de todos os campos avaliados (inclusive os rejeitados)."""
+        return ", ".join(f"{name}={score:.2f}" for name, score in self.scores.items())
+
 
 def _point_ok(point: Any) -> bool:
     try:
         return len(point) == 2 and 0.0 <= float(point[0]) <= 1.0 and 0.0 <= float(point[1]) <= 1.0
     except (TypeError, ValueError):
         return False
+
+
+def playable_pixel_bounds(width: int, height: int) -> tuple[int, int, int, int]:
+    """Área jogável em pixels (x0, y0, x1, y1), inclusiva nos centros."""
+    x0, y0, x1, y1 = PLAYABLE_AREA_RATIO
+    return (
+        int(round(x0 * width)),
+        int(round(y0 * height)),
+        int(round(x1 * width)),
+        int(round(y1 * height)),
+    )
+
+
+def _in_playable_area(x: int, y: int, width: int, height: int) -> bool:
+    x0, y0, x1, y1 = playable_pixel_bounds(width, height)
+    return x0 <= int(x) <= x1 and y0 <= int(y) <= y1
 
 
 def _patch(shot: np.ndarray, nx: float, ny: float) -> np.ndarray | None:
@@ -228,32 +277,79 @@ def _relocation_from_peaks(
     source: str,
     min_score: float,
 ) -> FieldRelocation:
+    # A pontuação de TODOS os campos fica disponível para diagnóstico; só os
+    # aceitos individualmente (mínimo + área jogável + posição distinta) viram
+    # pixels/pontos que o chamador pode usar.
+    scores_all: dict[str, float] = {
+        name: round(float(peak[0]), 4) for name, peak in peaks.items()
+    }
+    in_area = {
+        name: _in_playable_area(peak[1], peak[2], w, h)
+        for name, peak in peaks.items()
+    }
     found = {
         name: peak
         for name, peak in peaks.items()
-        if peak[0] >= min_score
+        if peak[0] >= min_score and in_area.get(name, False)
     }
     # Dois campos de treino nunca ficam colados: se dois descritores caíram no
-    # mesmo lugar, a localização não é confiável (provável falso positivo).
-    unique = True
-    pts = list(found.values())
-    for i in range(len(pts)):
-        for j in range(i + 1, len(pts)):
-            if ((pts[i][1] - pts[j][1]) ** 2 + (pts[i][2] - pts[j][2]) ** 2) ** 0.5 < RELOCATE_MIN_SEPARATION_PX:
-                unique = False
-                break
-        if not unique:
-            break
-    ok = len(found) == total and unique
+    # mesmo lugar, ambos são ambíguos (provável falso positivo) e ficam de fora.
+    colliding: set[str] = set()
+    names = list(found)
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            a, b = found[names[i]], found[names[j]]
+            if ((a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2) ** 0.5 < RELOCATE_MIN_SEPARATION_PX:
+                colliding.add(names[i])
+                colliding.add(names[j])
+    accepted = {name: peak for name, peak in found.items() if name not in colliding}
+    mean_score = (
+        sum(float(peak[0]) for peak in accepted.values()) / len(accepted)
+        if accepted
+        else 0.0
+    )
+    reasons: list[str] = []
+    low = [
+        name
+        for name in peaks
+        if in_area.get(name, False) and float(peaks[name][0]) < min_score
+    ]
+    if low:
+        reasons.append(
+            f"confiança baixa (< {min_score:.2f}): "
+            + ", ".join(
+                f"{FIELD_LABELS.get(name, name)} {float(peaks[name][0]):.2f}"
+                for name in low
+            )
+        )
+    outside = [name for name in peaks if not in_area.get(name, False)]
+    if outside:
+        reasons.append(
+            "fora da área jogável: "
+            + ", ".join(
+                f"{FIELD_LABELS.get(name, name)} ({peaks[name][1]},{peaks[name][2]})"
+                for name in outside
+            )
+        )
+    if colliding:
+        reasons.append(
+            "posições coincidentes: "
+            + ", ".join(FIELD_LABELS.get(name, name) for name in sorted(colliding))
+        )
+    if accepted and len(accepted) == total and mean_score < RELOCATE_MIN_MEAN_SCORE:
+        reasons.append(
+            f"média {mean_score:.2f} < {RELOCATE_MIN_MEAN_SCORE:.2f}"
+        )
+    ok = (
+        total > 0
+        and len(accepted) == total
+        and mean_score >= RELOCATE_MIN_MEAN_SCORE
+    )
     points: dict[str, list[float]] = {}
     pixels: dict[str, tuple[int, int]] = {}
-    scores: dict[str, float] = {}
     deltas: dict[str, tuple[int, int]] = {}
-    for name, (score, x, y) in peaks.items():
-        if not ok and name not in found:
-            continue
+    for name, (score, x, y) in accepted.items():
         pixels[name] = (int(x), int(y))
-        scores[name] = round(float(score), 4)
         points[name] = [round(x / w, 4), round(y / h, 4)]
         if name in current_pixels:
             cx, cy = current_pixels[name]
@@ -262,10 +358,12 @@ def _relocation_from_peaks(
         ok=ok,
         points=points,
         pixels=pixels,
-        scores=scores,
+        scores=scores_all,
         deltas=deltas,
         total=total,
         source=source,
+        reason="; ".join(reasons),
+        mean_score=round(float(mean_score), 4),
     )
 
 
@@ -283,8 +381,10 @@ def relocate_train_fields(
     Primeiro procura cada campo perto do ponto configurado (por exemplo, o F2
     herda os pontos do F1 e fica ~10–25 px deslocado). Se algum não aparecer,
     faz uma varredura da área jogável da cidade. Só devolve ``ok`` quando TODOS
-    os campos com referência são encontrados com pontuação mínima e em posições
-    distintas. O chamador decide o que fazer com os pontos localizados.
+    os campos com referência são encontrados com pontuação mínima, em posições
+    distintas dentro da área jogável e com média mínima. ``pixels`` traz os
+    campos aceitos individualmente; ``reason`` explica o que faltou. O chamador
+    decide o que fazer com os pontos localizados.
     """
     if shot is None or getattr(shot, "size", 0) == 0:
         return FieldRelocation(ok=False, source="none")
@@ -296,7 +396,7 @@ def relocate_train_fields(
     hw = max(8, int(round(PATCH_HALF_W * w / 1280.0)))
     hh = max(8, int(round(PATCH_HALF_H * h / 720.0)))
     radius = max(20, int(round(radius_px * w / 1280.0)))
-    bounds = (0, 0, w, h)
+    bounds = playable_pixel_bounds(w, h)
     fields: list[str] = []
     current_pixels: dict[str, tuple[int, int]] = {}
     refs: dict[str, np.ndarray] = {}
@@ -331,9 +431,9 @@ def relocate_train_fields(
     if local_res.ok or not allow_global:
         return local_res
 
-    # Fallback: a cidade inteira (longe da HUD/barras). Custa alguns segundos,
-    # mas encontra o campo mesmo se o personagem tiver outro layout.
-    area = (int(w * 0.12), int(h * 0.10), int(w * 0.88), int(h * 0.80))
+    # Fallback: a área jogável inteira (longe da HUD/barras). Custa alguns
+    # segundos, mas encontra o campo mesmo se o personagem tiver outro layout.
+    area = bounds
     glob: dict[str, tuple[float, int, int]] = {}
     for name in fields:
         glob[name] = _best_relocation_peak(
@@ -353,7 +453,18 @@ def relocate_train_fields(
         source="global",
         min_score=min_score,
     )
-    return global_res if global_res.ok else local_res
+    if global_res.ok:
+        return global_res
+    # Sem confirmação total, fica o resultado com mais campos confiáveis
+    # (para o treino pular só os campos que não foram confirmados).
+    if len(global_res.pixels) > len(local_res.pixels):
+        return global_res
+    if (
+        len(global_res.pixels) == len(local_res.pixels)
+        and global_res.mean_score > local_res.mean_score
+    ):
+        return global_res
+    return local_res
 
 
 def descriptor_at(shot: np.ndarray, point: Any) -> np.ndarray:

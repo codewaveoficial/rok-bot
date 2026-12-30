@@ -53,6 +53,24 @@ TRAIN_CLAIM = (0.50, 0.55)
 UI_POINT_TRAIN_BUTTON = "train_button"  # legado: botão TREINAR no painel
 UI_POINT_EMPTY_CLICK = "empty_click"  # lugar vazio na cidade (desmarcar prédio)
 
+# Layout real do painel TREINAMENTO (1280x720), validado em capturas do run de
+# 29/12: T1 em (630,175) e botão TREINAR em (989,590), com train_confirm ~0.96.
+# Em 20:37/20:38 o Quartel abriu um painel com T1 detectado em (772,161) e
+# TREINAR em (740,557), sem train_confirm — esse layout não deve ser clicado.
+TRAIN_BUTTON_LAYOUT_1280 = (989, 590)
+TRAIN_BUTTON_LAYOUT_RATIO = (
+    TRAIN_BUTTON_LAYOUT_1280[0] / 1280.0,
+    TRAIN_BUTTON_LAYOUT_1280[1] / 720.0,
+)
+# Tolerância para aceitar um ponto detectado sem template forte (px em 1280x720:
+# ~70 px em x e ~43 px em y para tiers/botão).
+TRAIN_LAYOUT_TOL_X = 0.055
+TRAIN_LAYOUT_TOL_Y = 0.060
+# train_confirm real: 0.96–0.99 nos campos bons; 0.84 num caso antigo (T2);
+# ausente (<0.70) no painel errado de 20:37. Abaixo disso, o botão só vale se
+# estiver no layout esperado.
+TRAIN_CONFIRM_MIN_SCORE = 0.80
+
 # Ícones de tier no painel (T1 … T5) — coords absolutas 1280×720 do bot de referência
 TIER_POINTS_1280 = (
     (630, 175),  # T1
@@ -997,6 +1015,86 @@ def resolve_treinar_click(
             return marked
 
     return (int(w * TRAIN_BUTTON[0]), int(h * TRAIN_BUTTON[1]))
+
+
+def _train_tier_layout_ok(
+    slots: list[tuple[int, int]],
+    source: str,
+    *,
+    width: int,
+    height: int,
+) -> tuple[bool, str]:
+    """Compara os 5 slots T1…T5 com o layout 1280×720 (ou template/calibração)."""
+    expected = layout_tier_points(width, height)
+    if len(slots) < 5 or len(expected) < 5:
+        return False, "slots de tier incompletos"
+    if source in ("calibrado", "template"):
+        return True, f"tiers {source} (T1 em {slots[0]})"
+    tol_x = max(24, int(round(width * TRAIN_LAYOUT_TOL_X)))
+    tol_y = max(18, int(round(height * TRAIN_LAYOUT_TOL_Y)))
+    for idx, ((sx, sy), (ex, ey)) in enumerate(
+        zip(slots[:5], expected[:5]), start=1
+    ):
+        if abs(sx - ex) > tol_x or abs(sy - ey) > tol_y:
+            return (
+                False,
+                f"T{idx} em ({sx},{sy}) fora do layout esperado ({ex},{ey}) "
+                f"[{source}; tolerância {tol_x}x{tol_y}px]",
+            )
+    return True, f"tiers {source} no layout (T1 em {slots[0]})"
+
+
+def validate_train_tier_layout(
+    shot: np.ndarray,
+    *,
+    matcher=None,
+    cfg: dict | None = None,
+) -> tuple[bool, str]:
+    """Confere se os ícones T1…T5 estão no layout/template esperado do painel.
+
+    Origem ``layout``/``calibrado``/``template`` é confiável por definição; a
+    detecção por círculos (``detectado``) pode escapar do painel (20:37:
+    T1 em (772,161) contra (630,175)) e é conferida slot a slot.
+    """
+    h, w = shot.shape[:2]
+    slots, source = resolve_tier_slots(shot, matcher=matcher, cfg=cfg)
+    return _train_tier_layout_ok(slots, source, width=w, height=h)
+
+
+def validate_train_button(
+    shot: np.ndarray,
+    btn: tuple[int, int] | None,
+    *,
+    template_score: float | None = None,
+) -> tuple[bool, str]:
+    """Valida o botão TREINAR: template forte OU centro no layout esperado.
+
+    Sem ``train_confirm`` forte (>= 0.80), o candidato precisa cair perto de
+    (989,590) em 1280×720; em 20:37 o candidato era (740,557), fora do layout.
+    """
+    if btn is None:
+        return False, "botão TREINAR não localizado"
+    h, w = shot.shape[:2]
+    if template_score is not None and float(template_score) >= TRAIN_CONFIRM_MIN_SCORE:
+        return True, (
+            f"train_confirm {float(template_score):.2f} em ({btn[0]},{btn[1]})"
+        )
+    ex = int(round(w * TRAIN_BUTTON_LAYOUT_RATIO[0]))
+    ey = int(round(h * TRAIN_BUTTON_LAYOUT_RATIO[1]))
+    tol_x = max(32, int(round(w * TRAIN_LAYOUT_TOL_X)))
+    tol_y = max(24, int(round(h * TRAIN_LAYOUT_TOL_Y)))
+    if abs(btn[0] - ex) <= tol_x and abs(btn[1] - ey) <= tol_y:
+        return True, f"layout ({btn[0]},{btn[1]}) ~ ({ex},{ey})"
+    score_txt = (
+        f"train_confirm={float(template_score):.2f}"
+        if template_score is not None
+        else "sem train_confirm forte"
+    )
+    return (
+        False,
+        f"TREINAR em ({btn[0]},{btn[1]}) fora do layout esperado ({ex},{ey}) "
+        f"±{tol_x}x{tol_y}px e {score_txt}",
+    )
 
 
 def find_train_confirm_button(shot: np.ndarray) -> tuple[int, int] | None:

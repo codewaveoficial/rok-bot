@@ -57,8 +57,19 @@ NOVAS_TROPAS_HEADER_ROI = (0.40, 0.035, 0.60, 0.085)
 NO_TROOPS_MSG_ROI = (0.44, 0.24, 0.86, 0.34)
 NO_TROOPS_COUNT_ROI = (0.46, 0.67, 0.86, 0.75)
 NO_TROOPS_BUTTON_ROI = (0.64, 0.83, 0.86, 0.90)
-RESOURCE_ICON_SAT_MIN = 85.0
-RESOURCE_ICON_COLORFUL_MIN = 0.55
+# Tutorial "Conselheiro" que cobre o card do primeiro ponto de recurso
+# (leidian1, 30/12): cabeçalho azul "Conselheiro" + seta ">" no canto
+# inferior direito do diálogo. O card (REUNIR) só aparece depois dos passos.
+ADVISOR_HEADER_ROI = (0.64, 0.62, 0.90, 0.72)
+ADVISOR_CONTINUE = (0.832, 0.92)
+# Medido em 29/12/2026 no centro REAL do ícone (template -20 px no y):
+# bloqueados: saturação 1,6–36,8 e pixels coloridos 0–23%;
+# liberados: saturação 96,7–195,5 e pixels coloridos 60–91%.
+# O layout fixo fica ~21 px à direita do ícone real; a Madeira da leidian1
+# dava 96,7/63% no layout e 105,7/66% no ícone. Os limiares têm folga para os
+# dois modos (com e sem hit de template).
+RESOURCE_ICON_SAT_MIN = 70.0
+RESOURCE_ICON_COLORFUL_MIN = 0.45
 TROOP_PANEL_ROI = (0.02, 0.18, 0.42, 0.88)
 # Template `gather.png` = "Novas tropas"; `reunir.png` = botão REUNIR do painel do nó
 NEW_TROOPS_TEMPLATES = ("gather",)
@@ -1044,10 +1055,12 @@ def find_march_button_color(shot) -> tuple[int, int] | None:
     return best
 
 
-def looks_like_march_panel(shot) -> bool:
-    """Painel de destacamento aberto: MARCHAR amarelo ou Novas tropas ciano."""
-    if find_march_button_color(shot) is not None:
-        return True
+def _march_panel_structure(shot) -> bool:
+    """Estrutura do painel de tropas: botão ciano + lista escura à esquerda.
+
+    Ignora o MARCHAR (que pode ser amarelo ou cinza); é o sinal que distingue
+    o painel aberto de um mapa/cidade com a âncora do botão em cinza.
+    """
     import numpy as np
 
     h, w = shot.shape[:2]
@@ -1070,6 +1083,13 @@ def looks_like_march_panel(shot) -> bool:
         return False
     avg = float(panel.mean())
     return 45 < avg < 175
+
+
+def looks_like_march_panel(shot) -> bool:
+    """Painel de destacamento aberto: MARCHAR amarelo ou Novas tropas ciano."""
+    if find_march_button_color(shot) is not None:
+        return True
+    return _march_panel_structure(shot)
 
 
 def march_button_is_ready(shot) -> bool:
@@ -1139,6 +1159,28 @@ def is_novas_tropas_panel(shot) -> bool:
         )
         compact = "".join(ch for ch in text if ch.isalpha())
         return "novastropas" in compact
+    except Exception:
+        return False
+
+
+def is_advisor_tutorial(shot) -> bool:
+    """True se o tutorial do "Conselheiro" está cobrindo o card do nó.
+
+    Ao encontrar o primeiro ponto de recurso (leidian1, 30/12), o jogo mostra
+    um tutorial de 4 passos com a seta ">" no canto inferior direito do
+    diálogo; o card com REUNIR só aparece depois de avançar. O OCR do
+    cabeçalho lê "Conselheiro" nas capturas reais e fica vazio no card, no
+    mapa, no modal e no painel de busca.
+    """
+    try:
+        from src.vision.locator import Roi
+        from src.vision.ocr_buttons import ocr_available, read_text
+
+        if not ocr_available():
+            return False
+        text = read_text(shot, roi=Roi(*ADVISOR_HEADER_ROI), psm=6, otsu=False)
+        compact = "".join(ch for ch in text if ch.isalpha()).lower()
+        return "conselheiro" in compact
     except Exception:
         return False
 
@@ -1219,22 +1261,28 @@ def find_novas_tropas_close(shot) -> tuple[int, int] | None:
     )
 
 
-def resource_icon_colorfulness(shot, resource: str) -> tuple[float, float] | None:
+def resource_icon_colorfulness(
+    shot, resource: str, center: tuple[int, int] | None = None
+) -> tuple[float, float] | None:
     """(saturação média, fração de pixels coloridos) do ícone do recurso.
 
     Recursos ainda não liberados aparecem **cinzas** na barra do Search; os
-    liberados são coloridos. Medido nos frames reais: bloqueados ~59 de
-    saturação e 0,39 de pixels coloridos; liberados >= 122 e >= 0,79.
+    liberados são coloridos. ``center`` é o centro do ícone em pixels (o hit
+    do template subindo ~20 px, para medir o ícone e não o rótulo abaixo).
+    Sem ``center``, usa a posição fixa de layout como fallback.
     """
-    point = SEARCH_RESOURCE_ICONS.get(str(resource).lower())
-    if point is None:
-        return None
     try:
         import cv2
         import numpy as np
 
         h, w = shot.shape[:2]
-        cx, cy = int(round(point[0] * w)), int(round(point[1] * h))
+        if center is not None:
+            cx, cy = int(round(center[0])), int(round(center[1]))
+        else:
+            point = SEARCH_RESOURCE_ICONS.get(str(resource).lower())
+            if point is None:
+                return None
+            cx, cy = int(round(point[0] * w)), int(round(point[1] * h))
         hw = max(8, int(round(48 * w / 1280.0)))
         hh = max(8, int(round(48 * h / 720.0)))
         region = shot[max(0, cy - hh) : min(h, cy + hh), max(0, cx - hw) : min(w, cx + hw)]
@@ -1249,9 +1297,15 @@ def resource_icon_colorfulness(shot, resource: str) -> tuple[float, float] | Non
         return None
 
 
-def resource_icon_locked(shot, resource: str) -> bool:
-    """True se o ícone do recurso está cinza (recurso ainda não liberado)."""
-    info = resource_icon_colorfulness(shot, resource)
+def resource_icon_locked(
+    shot, resource: str, center: tuple[int, int] | None = None
+) -> bool:
+    """True se o ícone do recurso está cinza (recurso ainda não liberado).
+
+    ``center`` permite medir no centro real do ícone devolvido pelo template;
+    o layout fixo fica ~21 px fora e já causou falso bloqueio da Madeira.
+    """
+    info = resource_icon_colorfulness(shot, resource, center=center)
     if info is None:
         return False  # sem como medir: mantém o comportamento antigo
     sat, colorful = info
@@ -1294,3 +1348,24 @@ def march_panel_open(shot) -> bool:
     sat = max(r, g, b) - min(r, g, b)
     # MARCHAR desabilitado: cinza claro quase sem saturação
     return 70 < r < 215 and 70 < g < 215 and 70 < b < 215 and sat < 26
+
+
+def march_panel_confirmed(shot) -> bool:
+    """Confirmação FORTE de painel de marcha/tropas aberto.
+
+    ``march_panel_open`` também aceita um cinza na âncora do MARCHAR como
+    botão desabilitado. No mapa, na cidade, no login e no painel de busca
+    essa área costuma ser cinza — em 14 capturas reais o detector antigo
+    deu falso positivo. Foi o que fez o fechamento do "Novas tropas" às 21:51
+    de 29/12 achar que o painel continuava aberto depois do back.
+
+    Na captura ao vivo do mapa de 30/12 (``gather_map_leidian1.png``) o
+    detector antigo também deu verdadeiro por um blob amarelo na região do
+    MARCHAR — o ``march_button_present`` sozinho não separa os dois casos.
+    Aqui só vale sinal específico do painel: estrutura (botão ciano + lista
+    escura) ou título "Novas tropas"/texto de sem tropas por OCR. O cinza ou
+    o amarelo na âncora sozinhos NÃO contam.
+    """
+    if _march_panel_structure(shot):
+        return True
+    return bool(is_novas_tropas_panel(shot) or no_troops_to_send(shot))

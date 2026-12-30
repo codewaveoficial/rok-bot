@@ -25,6 +25,11 @@ from src.vision.locator import Roi
 from src.vision.ocr_buttons import ocr_available, read_text
 
 TITLE_ROI = Roi(0.19, 0.075, 0.82, 0.16)
+# Faixa mais estreita: em capturas ao vivo (30/12) o título da "Taberna" e o da
+# "Prefeitura" nível 7 só foram lidos aqui; a ROI larga pegava o fundo escuro
+# e as molduras laterais e o OCR voltava vazio. O banner de evento no topo
+# ainda pode cobrir o texto — por isso `_wait_for_panel` tenta várias vezes.
+TITLE_ROI_TIGHT = Roi(0.25, 0.08, 0.80, 0.15)
 STATUS_ROI = Roi(0.30, 0.45, 0.90, 0.88)
 ACTION_ROI = Roi(0.55, 0.68, 0.90, 0.86)
 RADIAL_ROI = Roi(0.20, 0.28, 0.80, 0.82)
@@ -37,6 +42,9 @@ BUILDING_PT: dict[str, str] = {
     "campo de escoteiros": "scout_camp",
     "armazem": "storehouse",
     "academia": "academy",
+    # A guia usa "Tavern" e o jogo PT mostra "Taberna" (com B); manter as
+    # duas grafias evita o "título do pré-requisito não reconhecido".
+    "taberna": "tavern",
     "taverna": "tavern",
     "centro de alianca": "alliance_center",
     "posto de comercio": "trading_post",
@@ -44,6 +52,13 @@ BUILDING_PT: dict[str, str] = {
     "estabulo": "stable",
     "campo de arqueiros": "archery_range",
     "oficina de cerco": "siege_workshop",
+    # Prédios de produção que aparecem na cadeia da Prefeitura (guia do
+    # usuário, 30/12): Pedreira, Fazenda, Madeireira e Mina de Ouro.
+    "pedreira": "quarry",
+    "fazenda": "farm",
+    "madeireira": "lumber_mill",
+    "serraria": "lumber_mill",
+    "mina de ouro": "gold_mine",
 }
 
 ALLOW_TOKENS = ("aprimorar", "atualizar", "construir", "upgrade")
@@ -236,10 +251,24 @@ def find_action_buttons(shot: np.ndarray) -> list[ActionButton]:
 
 
 def read_panel_title(shot: np.ndarray) -> str:
-    try:
-        return read_text(shot, roi=TITLE_ROI, psm=6, scale=2.0, max_width=1400)
-    except Exception:
-        return ""
+    """Título do painel de upgrade; tenta a faixa estreita e depois a larga.
+
+    A faixa larga funciona nos fixtures antigos, mas em capturas ao vivo
+    (30/12) voltou vazia. A estreita leu "Aprimorar Prefeitura para o nível 7"
+    e "Aprimorar Taberna para o nível 6" na mesma tela em que a larga falhou.
+    """
+    best = ""
+    for roi in (TITLE_ROI_TIGHT, TITLE_ROI):
+        try:
+            text = read_text(shot, roi=roi, psm=6, scale=2.0, max_width=1400)
+        except Exception:
+            continue
+        compact = _clean(text)
+        if "aprimorar" in compact:
+            return text
+        if not best and text.strip():
+            best = text
+    return best
 
 
 def classify_upgrade_panel(

@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import time
+
 import numpy as np
 
+from src.planner.city_hall import BuildingPlan, full_requirements, rush_chain
 from src.tasks.base import BaseTask, TaskContext
 from src.vision.ocr_buttons import ocr_available
 from src.vision.upgrade_flow import (
     UpgradePanel,
     find_build_timer,
     find_radial_green_button,
+    parse_title,
     read_panel_title,
     read_upgrade_panel,
 )
@@ -60,10 +64,37 @@ class UpgradeTask(BaseTask):
             return None
         return ch
 
+    @staticmethod
+    def _planner_for(
+        ch: int,
+    ) -> tuple[
+        list[BuildingPlan],
+        BuildingPlan | None,
+        dict[str, int],
+        str,
+        dict[str, int],
+        str,
+    ]:
+        """Listas do planner para o CH atual: direta, completa e textos."""
+        chain = rush_chain(ch)
+        if not chain:
+            return [], None, {}, "nenhum", {}, "nenhum"
+        target = chain[-1]
+        expected = {plan.building: plan.level for plan in chain[:-1]}
+        prereq_txt = (
+            ", ".join(f"{b} nv.{lv}" for b, lv in expected.items()) or "nenhum"
+        )
+        full_map = {
+            plan.building: plan.level for plan in full_requirements(target.level)
+        }
+        full_txt = (
+            ", ".join(f"{b} nv.{lv}" for b, lv in full_map.items()) or "nenhum"
+        )
+        return chain, target, expected, prereq_txt, full_map, full_txt
+
     def run(self, screenshot: np.ndarray, ctx: TaskContext) -> bool:
         ctx.last_screenshot = screenshot
         from src.engine.modules import module_use_zoom
-        from src.planner.city_hall import rush_chain
 
         if not ctx.prepare_city_view(zoom=module_use_zoom(ctx.config, self.name)):
             return False
@@ -75,20 +106,20 @@ class UpgradeTask(BaseTask):
         if ch is None:
             ctx.log("Construções: nível da Prefeitura inválido (use 1–25).")
             return False
-        chain = rush_chain(ch)
-        if not chain:
+        chain, target, expected_prereqs, prereq_txt, full_map, full_txt = (
+            self._planner_for(ch)
+        )
+        if not chain or target is None:
             ctx.log("Construções: planner sem alvo (Prefeitura no nível máximo?).")
             return False
-        target = chain[-1]
-        expected_prereqs = {plan.building: plan.level for plan in chain[:-1]}
-        prereq_txt = (
-            ", ".join(f"{b} nv.{lv}" for b, lv in expected_prereqs.items())
-            or "nenhum"
-        )
         ctx.log(
             f"Construções: planner CH {ch} → Prefeitura nv.{target.level}; "
             f"lista direta do planner: {prereq_txt} (a cadeia real do jogo "
             "manda; pré-requisitos encadeados são seguidos via Ir)."
+        )
+        ctx.log(
+            f"Construções: requisitos completos p/ Prefeitura nv.{target.level} "
+            f"(direto+transitivo): {full_txt}."
         )
         if target.building != "city_hall":
             ctx.log("Construções: planner não apontou a Prefeitura — não sigo.")
@@ -115,6 +146,38 @@ class UpgradeTask(BaseTask):
             self._close_panel(ctx)
             return False
 
+        # O painel da Prefeitura é a fonte de verdade do nível atual: se o
+        # config estiver defasado, o alvo e as listas do planner ficam errados.
+        # Ex.: leidian1 configurada como CH16, mas o jogo mostra Prefeitura
+        # nv.6 → 7 (30/12). Corrige em memória para este ciclo.
+        if panel.building == "city_hall" and panel.target_level:
+            try:
+                actual = int(panel.target_level) - 1
+            except (TypeError, ValueError):
+                actual = ch
+            if 1 <= actual <= 24 and actual != ch:
+                ctx.log(
+                    f"Construções: config diz CH {ch}, mas o painel mostra "
+                    f"Prefeitura nv.{actual} → {panel.target_level}; usando o "
+                    "nível real do jogo."
+                )
+                ch = actual
+                try:
+                    ctx.instance_cfg["city_hall"] = ch
+                    character = ctx.instance_cfg.get("character")
+                    if isinstance(character, dict):
+                        character["city_hall"] = ch
+                except Exception:
+                    pass
+                chain, target, expected_prereqs, prereq_txt, full_map, full_txt = (
+                    self._planner_for(ch)
+                )
+                if target is not None:
+                    ctx.log(
+                        f"Construções: requisitos completos p/ Prefeitura nv."
+                        f"{target.level} (direto+transitivo): {full_txt}."
+                    )
+
         current_building = "city_hall"
         current_radial = radial
         visited: set[str] = set()
@@ -135,7 +198,16 @@ class UpgradeTask(BaseTask):
                 f"botões={[b.text for b in panel.buttons]}"
             )
             if panel.building is None:
-                ctx.log("Construções: título do painel não reconhecido — não clico.")
+                ctx.log(
+                    "Construções: título do painel não reconhecido "
+                    f"(OCR: {panel.title!r}) — não clico."
+                )
+                try:
+                    ctx.save_debug_frame(
+                        ctx.shot(refresh=True), "upgrade_titulo_nao_reconhecido"
+                    )
+                except Exception:
+                    pass
                 self._close_panel(ctx)
                 return False
             if panel.building != current_building:
@@ -183,27 +255,93 @@ class UpgradeTask(BaseTask):
                     self._close_panel(ctx)
                     return False
                 ctx.wait(1.3)
-                next_radial = self._click_green_radial(
-                    ctx, "pré-requisito"
-                )
+                # O "Ir" pode (a) abrir o painel do pré-requisito direto —
+                # visto ao vivo na Taberna → Pedreira (30/12) — ou (b) levar a
+                # câmera até o prédio, que precisa da seta verde. Também pode
+                # haver transição lenta/banner: espera até ~5 s e ignora o
+                # painel antigo (mesmo prédio) para não confundir com ciclo.
+                next_radial: tuple[int, int] | None = None
+                next_panel = UpgradePanel()
+                # 12 s: um banner de evento pode cobrir o título do painel por
+                # vários segundos (visto ao vivo em 30/12); o painel pode estar
+                # aberto por baixo. Vale esperar em vez de pular a cadeia.
+                deadline = time.monotonic() + 12.0
+                while True:
+                    shot_now = ctx.shot(refresh=True)
+                    title_now = read_panel_title(shot_now)
+                    building_now = parse_title(title_now)[0] if title_now else None
+                    if (
+                        title_now
+                        and "aprimorar" in title_now
+                        and building_now is not None
+                        and building_now != current_building
+                    ):
+                        next_panel = read_upgrade_panel(shot_now, title=title_now)
+                        next_radial = (
+                            shot_now.shape[1] // 2,
+                            shot_now.shape[0] // 2,
+                        )
+                        ctx.log(
+                            "Construções: Ir abriu o painel do pré-requisito "
+                            "direto (sem seta verde)."
+                        )
+                        break
+                    if find_radial_green_button(shot_now) is not None:
+                        next_radial = self._click_green_radial(
+                            ctx, "pré-requisito"
+                        )
+                        if next_radial is not None:
+                            ctx.wait(1.2)
+                            next_panel = self._wait_for_panel(ctx)
+                        break
+                    if time.monotonic() >= deadline:
+                        break
+                    ctx.wait(0.45)
                 if next_radial is None:
                     ctx.log(
-                        "Construções: pré-requisito sem seta verde — obra em "
-                        "andamento ou fila cheia; parando."
+                        "Construções: pré-requisito sem seta verde nem painel — "
+                        "obra em andamento ou fila cheia; parando."
                     )
                     self._close_panel(ctx)
                     return False
-                ctx.wait(1.2)
-                next_panel = self._wait_for_panel(ctx)
                 if not next_panel.title:
                     ctx.log("Construções: painel do pré-requisito não apareceu.")
+                    try:
+                        ctx.save_debug_frame(
+                            ctx.shot(refresh=True),
+                            "upgrade_painel_pre_requisito_nao_apareceu",
+                        )
+                    except Exception:
+                        pass
                     self._close_panel(ctx)
                     return False
                 if next_panel.building is None:
                     ctx.log(
                         "Construções: título do pré-requisito não reconhecido "
-                        "— não clico."
+                        f"(OCR: {next_panel.title!r}) — não clico."
                     )
+                    try:
+                        ctx.save_debug_frame(
+                            ctx.shot(refresh=True),
+                            "upgrade_titulo_nao_reconhecido",
+                        )
+                    except Exception:
+                        pass
+                    self._close_panel(ctx)
+                    return False
+                if full_map and next_panel.building not in full_map:
+                    ctx.log(
+                        f"Construções: Ir abriu {next_panel.building} nv."
+                        f"{next_panel.target_level}, que NÃO está nos requisitos "
+                        f"completos da Prefeitura nv.{target.level} ({full_txt}) — "
+                        "não sigo (fail-closed)."
+                    )
+                    try:
+                        ctx.save_debug_frame(
+                            ctx.shot(refresh=True), "upgrade_fora_dos_requisitos"
+                        )
+                    except Exception:
+                        pass
                     self._close_panel(ctx)
                     return False
                 if next_panel.building in expected_prereqs:
@@ -213,10 +351,17 @@ class UpgradeTask(BaseTask):
                         "direta do planner) — ok."
                     )
                 else:
+                    extra = (
+                        f" (está nos requisitos completos da Prefeitura nv."
+                        f"{target.level})"
+                        if next_panel.building in full_map
+                        else ""
+                    )
                     ctx.log(
                         f"Construções: Ir abriu {next_panel.building} nv."
                         f"{next_panel.target_level}, fora da lista direta do "
-                        "planner — seguindo a cadeia real do jogo (autorizado)."
+                        f"planner — seguindo a cadeia real do jogo (autorizado)"
+                        f"{extra}."
                     )
                 current_building = next_panel.building
                 current_radial = next_radial
@@ -301,15 +446,24 @@ class UpgradeTask(BaseTask):
         return pos
 
     def _wait_for_panel(self, ctx: TaskContext) -> UpgradePanel:
-        """Espera o título 'Aprimorar …' aparecer e lê o painel completo."""
-        for attempt in range(1, 9):
+        """Espera o título 'Aprimorar …' aparecer e lê o painel completo.
+
+        Tenta por ~10 s: em 30/12 um banner de evento ("[H42E] destruiu
+        Bandeira") cobriu o título da Taberna por vários segundos e o OCR não
+        leu nada; a leitura precisa esperar o banner sair.
+        """
+        for attempt in range(1, 21):
             shot = ctx.shot(refresh=True)
             title = read_panel_title(shot)
             if title and "aprimorar" in title:
                 if attempt > 1:
                     ctx.log(f"Construções: painel visível na tentativa {attempt}.")
                 return read_upgrade_panel(shot, title=title)
-            ctx.wait(0.45)
+            ctx.wait(0.5)
+        try:
+            ctx.save_debug_frame(ctx.shot(refresh=True), "upgrade_painel_sem_titulo")
+        except Exception:
+            pass
         return UpgradePanel()
 
     def _close_panel(self, ctx: TaskContext) -> None:

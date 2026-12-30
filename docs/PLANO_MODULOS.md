@@ -874,21 +874,54 @@ topo). Os itens abaixo são **capturas PT 1280×720** com a GUI
 
 | Fase | Módulos | Entregável | Critério de aceite |
 |------|---------|------------|--------------------|
-| 0 (feita) | Sequência/prontidão/Treino + guardas | `sequence.py`, ordem no worker/GUI/CLI, readiness cobrindo todos, chaves de Treino, captcha antes de cada tarefa + no `tap_xy` + 2 leituras, popups com guarda de login/retorno honesto/between-phase, Construções MVP | `430+ testes`, `--plan`, smokes, build/release |
+| 0 (feita) | Sequência/prontidão/Treino + guardas | `sequence.py`, ordem no worker/GUI/CLI, readiness cobrindo todos, chaves de Treino, captcha antes de cada tarefa + no `tap_xy` + 2 leituras, popups com guarda de login/retorno honesto/between-phase, Construções MVP | `469+ testes`, `--plan`, smokes, build/release |
 | 1 (parcial) | Captcha + Pop-ups | Feito: guarda antes de cada tarefa e no `tap_xy`, 2 leituras negativas, frame salvo, guarda de login, retorno honesto, limpeza antes do mapa, fixture real da Forja, testes. Falta: template real de captcha, `confirm`/`claim`, fixtures de busca/Tropas/persistência, limpeza no meio da cidade | Testes + pausa/retomada ao vivo; nenhum clique no desafio; captcha real capturado |
-| 2 (MVP validado ao vivo) | Construções | MVP fail-closed: só Prefeitura + cadeia real recursiva, 1 ação/ciclo, nega gemas/speedups, para em obra/fila, confirma por timer (ícone verde), recentraliza/reaplica zoom, cooldown 300 s; testes com frames reais | Bot iniciou **Quartel 10→11** ao vivo (timer 11:10:33, sem gemas/speedups); parada em fila validada; **falta um ciclo de sucesso completo após a correção do OCR do timer** |
+| 2 (MVP validado ao vivo; cadeia completa da Prefeitura em 30/12) | Construções | MVP fail-closed: só Prefeitura + cadeia real recursiva, 1 ação/ciclo, nega gemas/speedups, para em obra/fila, confirma por timer (ícone verde), recentraliza/reaplica zoom, cooldown 300 s; testes com frames reais | Bot iniciou **Quartel 10→11** ao vivo (timer 11:10:33, sem gemas/speedups); parada em fila validada; **falta um ciclo de sucesso completo após a correção do OCR do timer** |
 | 3 | Pesquisa | Corrigir gate, capturar `research`, OCR de tecnologia/fila, negar gemas | Testes + 1 pesquisa ao vivo; fila/estado conferidos |
 | 4 | Hospital, Missões, VIP/Taverna | Capturas + OCR restrito + negação; confirmar recompensa/cura; alinhar zoom da Taverna | Testes + validação ao vivo de cada um |
 | 5 | Bárbaros, Escoteiros | `search_barbarian`, confirmar marcha, cooldown/orçamento; validar campo/`explore` | Testes + lista Tropas com marcha mista |
 | 6 | Acabamento | Calibrar leidian1 (Treino), fixtures de outra era, HUD da Aliança | Ciclo completo ao vivo nas duas farms |
 | 7 (feita; reteste ao vivo pendente) | Troca de personagens ESTRELA | `character_ui.py` + `switch_character.py` + rotação no worker + GUI (Configuração) + timeout 1800 s + limiar `city_button` 0,90 + portão de ciclo completo/estrela ativa primeiro + endurecimento do Pop-ups (X de topo e convite sem X) + **F1/F2 quase iguais: não deduplicar cartões da mesma página e respeitar sufixo numérico curto** | 430 testes; roundtrip antigo `rksA001 ↔ RKS Murok 2` com ✓ verde; worker r13 percorreu as tarefas completas; **conta nova: leitura ao vivo confirmou 2 estrelas, F1 completou os 4 campos e a troca F1 → F2 foi confirmada pelo ✓ (18:40:46); falta o retorno ao F1 no ciclo completo**; smokes 35/46 |
-| 8 (feita; localização no F2 validada manualmente) | Treino com zoom + layout de conta nova | `modules.train.use_zoom=true` por padrão; `TrainTask` respeita o módulo; Treino no grupo de zoom (antes de Construções); “Marcar campos de treino” e “Marcar lugar vazio” capturam na mesma vista; **referência do zoom + conferência pós-zoom + localização dos campos pela imagem + reset mapa → cidade e reaplicação (até 3×)**; “Personagens” procurado em toda a grade (conta nova: 1ª linha à direita) | 430 testes; GUI smoke 35 checks; **treino com zoom validado (29/12 16:55, 17:49 e F1 às 18:30): 4 campos T1**; conferência barrou o F2 e o reset 3× não alinhou (18:42); **localização automática no F2 validada manualmente (4/4; toque abriu o Quartel Nível 2)**; **falta rodar o worker completo no F2** |
+| 8 (feita; conferência/localização endurecidas em 30/12; falta reteste ao vivo) | Treino com zoom + layout de conta nova | `modules.train.use_zoom=true` por padrão; `TrainTask` respeita o módulo; Treino no grupo de zoom (antes de Construções); “Marcar campos de treino” e “Marcar lugar vazio” capturam na mesma vista; **referência do zoom + conferência pós-zoom + localização dos campos pela imagem**; **desde 30/12:** reset mapa → cidade e reaplicação **antes** de localizar, busca restrita à área jogável (0,12–0,88 w × 0,16–0,82 h), score individual ≥ 0,60 / média ≥ 0,70 / mínimo 2 campos / posições distintas, revalidação em captura nova, campo incerto **pulado** (`train_unconfirmed_fields` por personagem, em memória) até reconfirmar, validação do painel/tiers/TREINAR antes de clicar; “Personagens” procurado em toda a grade (conta nova: 1ª linha à direita) | 469 testes; GUI smoke 35 checks; **treino com zoom validado (29/12 16:55, 17:49 e F1 às 18:30): 4 campos T1**; conferência barrou o F2 e o reset 3× não alinhou (18:42); **localização automática no F2 validada manualmente (4/4; toque abriu o Quartel Nível 2)**; **30/12: mudanças de treino ainda não revalidadas ao vivo; falta rodar o worker completo no F2** |
 
 **Por que essa ordem?** Primeiro o que protege a conta (captcha/popups e negação
 de gemas nas Construções), depois os módulos que já têm fluxo/plano mais
 maduro (Construções → Pesquisa, mesmo zoom), depois os heurísticos (Hospital/
 Missões/VIP), por último os de mapa (Bárbaros/Escoteiros), que interagem com a
 coleta. O Treino já está pronto; falta só calibrar a leidian1.
+
+### Atualização 30/12 (a partir do run longo de 29/12)
+
+- **Coleta no mapa:** (1) recurso bloqueado passou a ser medido no **centro
+  real do ícone** (hit do template −20 px), não no layout fixo; limiares
+  saturação < 70 ou pixels coloridos < 45%; após o toque, o **BUSCAR precisa
+  acompanhar o ícone**; (2) fechamento do “Novas tropas” usa sinal **forte**
+  (estrutura/título), com polling e X do cabeçalho guardado antes do back —
+  validado ao vivo na leidian1 em 30/12; (3) `_await_march_sent` não confunde
+  o mapa real com painel aberto; (4) o tutorial **“Conselheiro”** que cobre o
+  card na leidian1 é detectado por OCR e avançado (4 toques → REUNIR);
+  (5) HUD real do mapa é exigida após a marcha, com espera e nova tentativa.
+- **Treino:** reset mapa → cidade/reaplicação **antes** de localizar; busca na
+  área jogável; score ≥ 0,60, média ≥ 0,70, mínimo 2 campos; campo incerto é
+  pulado e a pendência força nova localização no ciclo seguinte; painel/tiers/
+  TREINAR validados antes de clicar.
+- **Construções (cadeia da Prefeitura):** o jogo mostra “Taberna” (com B) e
+  “Pedreira”; o mapa só tinha “taverna” (com V) e não conhecia Pedreira,
+  Fazenda, Madeireira nem Mina de Ouro — por isso o bot fechava no 3º painel
+  (“título do pré-requisito não reconhecido”). Foram adicionados todos os
+  nomes da lista do usuário, a tabela `full_requirements` (Lv.2–25, diretos +
+  transitivos), log da lista completa e validação fail-closed de cada prédio
+  da cadeia. O nível da Prefeitura é corrigido pelo alvo do painel (leidian1:
+  config 16 → jogo 6; config corrigido para 6). Título lido em ROI estreita,
+  espera de banner (~10 s), painel direto **ou** seta verde após “Ir” (até
+  12 s) e frames de debug em falha. **Validado ao vivo até a Taberna**; falta
+  confirmar o passo Pedreira ao vivo.
+- **Ainda falta:** rodar o worker completo com a build de 30/12 (coleta e
+  treino), revalidar o Treino ao vivo, confirmar a cadeia até a Pedreira e, se
+  o Quartel mudou de lugar/aparência,
+  **remarcar os campos** na aba Treino para renovar `train_zoom_ref`.
+  Persistir pontos/pendências entre reinícios e ter referência por personagem
+  ficaram como recomendação (hoje tudo isso é só memória).
 
 ---
 

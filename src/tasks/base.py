@@ -59,6 +59,9 @@ class TaskContext:
     # Setado por tasks que recentralizam a cidade (ex.: Construções via
     # mapa→cidade): o worker sabe que o zoom da cidade precisa ser reaplicado.
     zoom_lost: bool = False
+    # Campos de treino sem confirmação de imagem neste ciclo (o Treino pula em
+    # vez de clicar no ponto antigo). Preenchido por _apply_city_zoom.
+    train_skip_fields: set[str] = field(default_factory=set)
     # Tarefas que não puderam nem ser avaliadas no ciclo (vista indisponível,
     # exceção, tela presa em carregamento). A rotação ESTRELA não avança com
     # esta lista preenchida: primeiro repete o ciclo no mesmo personagem.
@@ -1402,6 +1405,7 @@ class TaskContext:
 
         if not do_zoom:
             self._zoom_applied = False
+            self.train_skip_fields = set()
         elif self._zoom_applied and self.is_in_city():
             # Idempotente: o worker já aplicou o zoom para este módulo.
             return True
@@ -1468,6 +1472,169 @@ class TaskContext:
         self._view_hint = "city"
         return bool(self.is_in_city())
 
+    def _pending_train_fields(self) -> set[str]:
+        """Campos de treino marcados como sem confirmação (personagem/sessão)."""
+        from src.vision.city_zoom import TRAIN_FIELDS
+
+        character = (self.instance_cfg or {}).get("character")
+        raw: Any = None
+        if isinstance(character, dict):
+            raw = character.get("train_unconfirmed_fields")
+        if raw is None:
+            raw = (self.instance_cfg or {}).get("train_unconfirmed_fields")
+        if not isinstance(raw, (list, tuple, set)):
+            return set()
+        return {str(name) for name in raw if str(name) in TRAIN_FIELDS}
+
+    def _set_train_unconfirmed_fields(self, fields: set[str]) -> None:
+        """Registra em memória (por personagem) os campos sem confirmação.
+
+        ``train_skip_fields`` é o que o Treino consulta no ciclo atual; a
+        chave no personagem faz o próximo ciclo reavaliar esses campos pela
+        imagem em vez de confiar no ponto antigo.
+        """
+        from src.vision.city_zoom import TRAIN_FIELDS
+
+        pending = sorted(name for name in fields if name in TRAIN_FIELDS)
+        character = (self.instance_cfg or {}).get("character")
+        target = character if isinstance(character, dict) else self.instance_cfg
+        if pending:
+            target["train_unconfirmed_fields"] = pending
+        else:
+            target.pop("train_unconfirmed_fields", None)
+        self.train_skip_fields = set(pending)
+
+    def _locate_train_fields(
+        self, shot: np.ndarray, ref: dict[str, Any]
+    ) -> tuple[bool, np.ndarray]:
+        """Localiza os campos pela imagem, após reset+reaplicação do zoom.
+
+        Atualiza em memória apenas os campos confirmados (score individual
+        mínimo, média mínima, área jogável e posições distintas) e revalida
+        esses pontos numa captura nova. Campo sem confirmação entra em
+        ``train_unconfirmed_fields`` (por personagem, em memória) e é pulado
+        pelo Treino, em vez de ser clicado no ponto antigo. Retorna
+        ``(ok, frame_atual)``.
+        """
+        from src.vision.city_zoom import (
+            FIELD_LABELS,
+            RELOCATE_MIN_FIELDS,
+            RELOCATE_MIN_MEAN_SCORE,
+            RELOCATE_MIN_SCORE,
+            TRAIN_FIELDS,
+            relocate_train_fields,
+            verify_train_zoom,
+        )
+
+        old_points = dict(self.instance_cfg.get("building_points") or {})
+        relocated = relocate_train_fields(shot, old_points, ref)
+        if not relocated.partial_ok:
+            if relocated.score_text():
+                self.log(
+                    "Não localizei campos de treino confiáveis pela imagem "
+                    f"({relocated.reason or 'confiança insuficiente'}; "
+                    f"pontuações: {relocated.score_text()})."
+                )
+            else:
+                self.log("Não localizei campos de treino confiáveis pela imagem.")
+            return False, shot
+
+        # Candidatos = campos aceitos individualmente (>= RELOCATE_MIN_SCORE,
+        # dentro da área jogável, sem colisão de posição).
+        candidates = {
+            name: relocated.points[name]
+            for name in relocated.pixels
+            if name in relocated.points
+        }
+        if not candidates:
+            return False, shot
+        # Revalida numa captura nova: o campo que cair na nova captura também
+        # fica de fora. O critério é o mesmo do aceite individual.
+        points = dict(old_points)
+        points.update(candidates)
+        shot = self.shot(refresh=True)
+        check = verify_train_zoom(
+            shot, points, ref, min_corr=RELOCATE_MIN_SCORE, min_matches=1
+        )
+        fresh = {name: float(check.scores.get(name, 0.0)) for name in candidates}
+        accepted = {
+            name: point
+            for name, point in candidates.items()
+            if fresh.get(name, 0.0) >= RELOCATE_MIN_SCORE
+        }
+        mean_fresh = (
+            sum(fresh[name] for name in accepted) / len(accepted) if accepted else 0.0
+        )
+        min_fields = min(RELOCATE_MIN_FIELDS, relocated.total)
+        if len(accepted) < min_fields or mean_fresh < RELOCATE_MIN_MEAN_SCORE:
+            fresh_text = ", ".join(
+                f"{name}={fresh.get(name, 0.0):.2f}" for name in relocated.scores
+            )
+            self.log(
+                "A localização não se confirmou na nova captura "
+                f"({len(accepted)}/{relocated.total} campos >= {RELOCATE_MIN_SCORE:.2f}, "
+                f"média {mean_fresh:.2f}, mínimo {RELOCATE_MIN_MEAN_SCORE:.2f}; "
+                f"{fresh_text}) — não uso esses pontos."
+            )
+            return False, shot
+
+        # Commit só dos confirmados; os demais não são clicados neste ciclo.
+        points = dict(old_points)
+        points.update(accepted)
+        self.instance_cfg["building_points"] = points
+        character = self.instance_cfg.get("character")
+        if isinstance(character, dict):
+            char_points = dict(character.get("building_points") or {})
+            char_points.update(accepted)
+            character["building_points"] = char_points
+
+        evaluated = set(relocated.scores)
+        full = len(accepted) >= len(evaluated)
+        pending = set() if full else (set(TRAIN_FIELDS) - set(accepted))
+        self._set_train_unconfirmed_fields(pending)
+
+        char_label = str(self.instance_cfg.get("character_label") or "personagem atual")
+        where = (
+            "busca local"
+            if relocated.source == "local"
+            else "busca na cidade inteira"
+        )
+        accepted_scores = ", ".join(
+            f"{name}={fresh[name]:.2f}" for name in relocated.scores if name in accepted
+        )
+        if full:
+            self.log(
+                f"Campos localizados pela imagem ({relocated.total}/{relocated.total}, "
+                f"{where}): {relocated.summary(fields=accepted)}."
+            )
+            self.log(f"Pontos de treino atualizados para {char_label} (nesta sessão).")
+            self.log(
+                f"Zoom conferido após localizar os campos: "
+                f"{len(accepted)}/{relocated.total} alinhados "
+                f"(média {mean_fresh:.2f}; {accepted_scores})."
+            )
+        else:
+            skipped_labels = ", ".join(
+                FIELD_LABELS.get(name, name)
+                for name in TRAIN_FIELDS
+                if name in pending
+            )
+            self.log(
+                f"Campos localizados pela imagem ({len(accepted)}/{relocated.total} "
+                f"com confiança, {where}): {relocated.summary(fields=accepted)}."
+            )
+            self.log(
+                f"Pontos de treino atualizados para {char_label} (nesta sessão): "
+                f"{len(accepted)} campo(s); sem confiança: {skipped_labels or 'nenhum'}."
+            )
+            self.log(
+                f"Zoom conferido nos campos localizados: "
+                f"{len(accepted)}/{relocated.total} (média {mean_fresh:.2f}; "
+                f"{accepted_scores}); pulando campo(s) sem confirmação: "
+                f"{skipped_labels}."
+            )
+        return True, shot
+
     def _apply_city_zoom(self, *, fresh: bool = False, verify: bool = True) -> bool:
         """Aplica o zoom out e confere a vista; se falhar, reseta e reaplica.
 
@@ -1475,13 +1642,17 @@ class TaskContext:
         zoom anterior etc.). Quando há uma referência salva ao marcar os campos
         de treino, comparamos os quatro recortes com essa referência. Se a
         conferência falhar, abrimos o mapa, voltamos à cidade e reaplicamos o
-        zoom (até 3 tentativas). Sem referência, o zoom é aplicado uma vez
-        sobre a câmera renovada e o log avisa para marcar os campos.
+        zoom (até 3 tentativas). A localização pela imagem só é tentada DEPOIS
+        de resetar a câmera e reaplicar o zoom, e só aceita campos com
+        confiança mínima na área jogável; campo sem confiança é pulado pelo
+        Treino (nunca clicado no ponto antigo). Sem referência, o zoom é
+        aplicado uma vez sobre a câmera renovada e o log avisa para marcar os
+        campos.
         """
         from src.config import city_zoom_params
         from src.vision.city_zoom import (
+            FIELD_LABELS,
             ref_matches_settings,
-            relocate_train_fields,
             verify_train_zoom,
         )
 
@@ -1499,6 +1670,10 @@ class TaskContext:
                     "não uso para conferir; remarcar campos reativa a conferência."
                 )
         max_attempts = 3 if ref is not None else 1
+        # A pendência é honorada mesmo sem referência válida: campo sem
+        # confirmação continua fora do treino até ser reconfirmado pela imagem.
+        pending_fields = self._pending_train_fields()
+        self.train_skip_fields = set(pending_fields)
         if ref is None and not fresh:
             # Sem referência ainda dá para normalizar a câmera: parte da vista
             # padrão em vez de herdar um zoom/pan da sessão anterior.
@@ -1556,66 +1731,66 @@ class TaskContext:
                         self.instance_cfg.get("building_points") or {},
                         ref,
                     )
-                    if not check.ok:
+                    pending_labels = ", ".join(
+                        FIELD_LABELS.get(name, name) for name in sorted(pending_fields)
+                    )
+                    if check.ok and not pending_fields:
                         self.log(
-                            f"Zoom NÃO confere: {check.matched}/{check.total} campos "
-                            f"alinhados (mínimo {check.need}; {check.score_text()}). "
-                            "Vou procurar os campos pela imagem..."
+                            f"Zoom conferido: {check.matched}/{check.total} campos de "
+                            f"treino alinhados (mínimo {check.need}; {check.score_text()})."
                         )
-                        relocated = relocate_train_fields(
-                            shot,
-                            self.instance_cfg.get("building_points") or {},
-                            ref,
-                        )
-                        if relocated.ok:
-                            # Os pontos do F2 (por exemplo) podem estar deslocados
-                            # em relação aos do F1. A imagem achou cada campo:
-                            # atualiza só o personagem ativo e revalida.
-                            points = dict(self.instance_cfg.get("building_points") or {})
-                            points.update(relocated.points)
-                            self.instance_cfg["building_points"] = points
-                            character = self.instance_cfg.get("character")
-                            if isinstance(character, dict):
-                                char_points = dict(character.get("building_points") or {})
-                                char_points.update(relocated.points)
-                                character["building_points"] = char_points
-                            char_label = str(
-                                self.instance_cfg.get("character_label") or "personagem atual"
-                            )
-                            where = (
-                                "busca local"
-                                if relocated.source == "local"
-                                else "busca na cidade inteira"
-                            )
+                        self.train_skip_fields = set()
+                    elif attempt == 1:
+                        # A câmera pode estar deslocada/com outro zoom: primeiro
+                        # renova a vista (mapa→cidade) e reaplica. Localizar
+                        # campos na vista errada foi o que aceitou Quartel a 0.50
+                        # em (577,74), na HUD, no run de 29/12.
+                        if check.ok:
                             self.log(
-                                f"Campos localizados pela imagem ({relocated.total}/{relocated.total}, "
-                                f"{where}): {relocated.summary()}."
+                                "Zoom confere nos pontos atuais, mas há campo(s) "
+                                f"pendente(s) de confirmação ({pending_labels}) — vou "
+                                "resetar a câmera (mapa → cidade), reaplicar e "
+                                "localizar os campos pela imagem."
                             )
+                            try:
+                                self.save_debug_frame(shot, "treino_zoom_pendente")
+                            except Exception:
+                                pass
+                        else:
                             self.log(
-                                f"Pontos de treino atualizados para {char_label} "
-                                "(nesta sessão); conferindo a vista novamente..."
+                                f"Zoom NÃO confere: {check.matched}/{check.total} campos "
+                                f"alinhados (mínimo {check.need}; {check.score_text()}). "
+                                "Vou resetar a câmera (mapa → cidade) e reaplicar o "
+                                "zoom antes de tentar localizar os campos."
                             )
-                            shot = self.shot(refresh=True)
-                            check = verify_train_zoom(shot, points, ref)
-                            if check.ok:
-                                self.log(
-                                    f"Zoom conferido após localizar os campos: "
-                                    f"{check.matched}/{check.total} alinhados "
-                                    f"({check.score_text()})."
-                                )
-                        if not check.ok:
-                            if not relocated.ok:
-                                found = (
-                                    f" ({len(relocated.pixels)}/{relocated.total} com "
-                                    f"pontuação mínima)"
-                                    if relocated.total
-                                    else ""
-                                )
-                                self.log(
-                                    "Não localizei todos os campos de treino pela "
-                                    f"imagem{found}"
-                                    + (f": {relocated.summary()}." if relocated.summary() else ".")
-                                )
+                            try:
+                                self.save_debug_frame(shot, "treino_zoom_falhou")
+                            except Exception:
+                                pass
+                        continue
+                    else:
+                        # Tentativa >= 2: já houve reset (mapa→cidade) e zoom
+                        # reaplicado nesta tentativa; só agora localizamos.
+                        if check.ok:
+                            self.log(
+                                "Zoom confere nos pontos atuais, mas há campo(s) "
+                                f"pendente(s) de confirmação ({pending_labels}) — vou "
+                                "localizar os campos pela imagem para confirmar."
+                            )
+                        else:
+                            self.log(
+                                f"Zoom NÃO confere após reset: {check.matched}/{check.total} "
+                                f"campos alinhados (mínimo {check.need}; {check.score_text()}). "
+                                "Vou procurar os campos pela imagem..."
+                            )
+                        located, shot = self._locate_train_fields(shot, ref)
+                        if located:
+                            pending_fields = self._pending_train_fields()
+                        else:
+                            try:
+                                self.save_debug_frame(shot, "treino_localizacao_falhou")
+                            except Exception:
+                                pass
                             if attempt < max_attempts:
                                 continue
                             try:
@@ -1627,12 +1802,6 @@ class TaskContext:
                                 "não sigo com a vista errada."
                             )
                             return False
-                        # check.ok depois de localizar: já logado acima.
-                    else:
-                        self.log(
-                            f"Zoom conferido: {check.matched}/{check.total} campos de "
-                            f"treino alinhados (mínimo {check.need}; {check.score_text()})."
-                        )
                 elif fresh and not verify:
                     self.log("Zoom da cidade aplicado (captura de calibração).")
                 else:

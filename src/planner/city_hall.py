@@ -43,6 +43,27 @@ def city_hall_requirements(next_ch: int) -> list[BuildingPlan]:
     ]
 
 
+def full_requirements(next_ch: int) -> list[BuildingPlan]:
+    """Todos os prédios (diretos + transitivos) para a Prefeitura chegar a
+    ``next_ch``, conforme a lista do usuário (30/12).
+
+    O painel da Prefeitura mostra só os requisitos diretos (ex.: CH 7 pede
+    Muralha 6 e Armazém 6). A cadeia do jogo desce pelos pré-requisitos
+    (Muralha → Taberna → Pedreira etc.); esta lista cobre esse caminho e é
+    usada para validar que o bot não está seguindo um prédio fora do rush.
+    """
+    table = _load_table()
+    requirements = table.get("full_requirements", {}).get(str(int(next_ch)), [])
+    return [
+        BuildingPlan(
+            item["building"],
+            int(item["level"]),
+            f"Requisito (cadeia) da Prefeitura {next_ch}",
+        )
+        for item in requirements
+    ]
+
+
 def rush_chain(city_hall: int) -> list[BuildingPlan]:
     """
     Cadeia para rush de CH: pré-requisitos do próximo nível, depois a própria Prefeitura.

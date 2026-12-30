@@ -14,6 +14,8 @@ from src.vision.train_ui import (
     looks_like_train_panel,
     panel_primary_action,
     resolve_treinar_click,
+    validate_train_button,
+    validate_train_tier_layout,
 )
 
 
@@ -105,6 +107,19 @@ class TrainTask(BaseTask):
 
         ctx.log(f"Treino: verificando {len(buildings)} campo(s) marcado(s)...")
         acted = False
+        # Campos que a conferência de zoom/localização não confirmou pela
+        # imagem: pular o campo em vez de clicar no ponto antigo/incerto.
+        skip_fields = set(getattr(ctx, "train_skip_fields", set()) or ())
+        if skip_fields:
+            skipped_labels = ", ".join(
+                TRAIN_BUILDING_LABELS.get(name, name)
+                for name in TRAIN_BUILDINGS
+                if name in skip_fields
+            )
+            ctx.log(
+                "Treino: pulando campo(s) sem confirmação de localização neste "
+                f"ciclo: {skipped_labels}."
+            )
         # Fecha UI de campo que tenha sobrado de uma execução/rodada anterior
         # (menu radial de outro campo, painel, popup de coleta) antes de começar.
         self._clear_field_ui(ctx, near=None)
@@ -116,6 +131,12 @@ class TrainTask(BaseTask):
                 break
             label = TRAIN_BUILDING_LABELS.get(building, building)
             ctx.log(f"Treino → {label}")
+            if building in skip_fields:
+                ctx.log(
+                    f"{label}: sem confirmação de localização — pulando o campo "
+                    "(não clico no ponto incerto)."
+                )
+                continue
 
             near = self._building_xy(ctx, building)
             matcher = getattr(ctx, "matcher", None)
@@ -673,10 +694,29 @@ class TrainTask(BaseTask):
         from src.vision.train_ui import preferred_train_tiers
 
         shot = ctx.shot(refresh=True)
+        if not looks_like_train_panel(shot):
+            ctx.log(f"{label}: painel de treino não confirmado — não clico.")
+            return False
         action = panel_primary_action(shot)
         if action == "acelerar":
             ctx.log(f"{label}: painel mostra ACELERAR — não treina.")
             return False
+        ok_layout, layout_why = validate_train_tier_layout(
+            shot,
+            matcher=getattr(ctx, "matcher", None),
+            cfg=ctx.instance_cfg,
+        )
+        if not ok_layout:
+            ctx.log(
+                f"{label}: painel de treino com layout inesperado ({layout_why}) — "
+                "abortando sem clicar."
+            )
+            try:
+                ctx.save_debug_frame(shot, "treino_painel_layout")
+            except Exception:
+                pass
+            return False
+        ctx.log(f"{label}: painel de treino no layout esperado ({layout_why}).")
 
         tiers = preferred_train_tiers(ctx.instance_cfg)
         want = tiers.get(building or "", 1) if building else 1
@@ -723,7 +763,11 @@ class TrainTask(BaseTask):
     ) -> bool:
         from src.vision.train_ui import TRAIN_CONFIRM_TEMPLATE, _match_template_multiscale
 
+        if not looks_like_train_panel(shot):
+            ctx.log(f"{label}: painel de treino não confirmado antes do clique — não clico.")
+            return False
         btn = None
+        template_score: float | None = None
         matcher = getattr(ctx, "matcher", None)
         if matcher is not None:
             multi = _match_template_multiscale(
@@ -737,6 +781,7 @@ class TrainTask(BaseTask):
             )
             if multi is not None:
                 btn = (multi[0], multi[1])
+                template_score = float(multi[2])
                 ctx.log(f"{label}: train_confirm tpl ({multi[2]:.2f})")
             if btn is None:
                 match = matcher.find(
@@ -747,21 +792,26 @@ class TrainTask(BaseTask):
                 )
                 if match is not None:
                     btn = match.center
+                    template_score = float(match.score)
                     ctx.log(f"{label}: train_confirm ({match.score:.2f})")
         if btn is None:
             btn = resolve_treinar_click(shot, ctx.instance_cfg)
         if btn is None:
             ctx.log(f"{label}: não localizei o botão TREINAR.")
             return False
-        # TREINAR fica na metade direita inferior do painel
-        w, h = ctx.size()
-        if btn[0] < int(w * 0.45) or btn[1] < int(h * 0.65):
+        ok_btn, why_btn = validate_train_button(
+            shot, btn, template_score=template_score
+        )
+        if not ok_btn:
             ctx.log(
-                f"{label}: candidato TREINAR suspeito em ({btn[0]},{btn[1]}) — ignorando"
+                f"{label}: {why_btn} — não clico no TREINAR (painel inesperado)."
             )
-            btn = resolve_treinar_click(shot, ctx.instance_cfg)
-            if btn is None or btn[0] < int(w * 0.45) or btn[1] < int(h * 0.65):
-                return False
+            try:
+                ctx.save_debug_frame(shot, "treino_painel_layout")
+            except Exception:
+                pass
+            return False
+        ctx.log(f"{label}: botão TREINAR validado ({why_btn}).")
         suffix = f" T{tier}" if tier is not None else ""
         ctx.log(f"{label}: TREINAR{suffix} — clicando em ({btn[0]}, {btn[1]})")
         ctx.tap_xy(btn[0], btn[1], "TREINAR")
