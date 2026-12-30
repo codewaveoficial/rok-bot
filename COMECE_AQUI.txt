@@ -58,6 +58,14 @@ Comportamento da coleta
   ainda nao estao ativas (ex.: 1 de 3 ativa -> envia as outras 2).
 - Quando todas as filas marcadas ja estao coletando, ele nao envia nada: fecha
   o emulador e espera a proxima rodada.
+- Recurso ainda nao liberado aparece com o icone CINZA no painel de busca (ex.:
+  Pedra/Ouro na conta nova). O bot confere a cor antes de clicar: se estiver
+  cinza, pula a fila, fecha a busca com o Voltar do Android e segue para as
+  outras, sem tentar BUSCAR no painel errado.
+- Se o painel "Novas tropas" disser "Nenhuma tropa para enviar em marcha" ou
+  "Unidades: 0/...", o bot NAO clica em MARCHAR: cancela as filas restantes e
+  fecha o painel com o Voltar do Android (se preciso, usa o X do proprio
+  painel "Novas tropas"). Ele nao fica preso no modal.
 - O tempo de espera entre rodadas fica na aba Hibernacao, em uma faixa de
   minutos (padrao 5 a 10). O bot sorteia um tempo dentro da faixa a cada rodada.
 
@@ -109,11 +117,17 @@ Troca de personagens estrela
 - Conferencia do zoom do Treino: a captura de "Marcar campos de treino" com
   zoom salva uma referencia dos 4 campos e parte de uma camera renovada
   (mapa > cidade). Depois de aplicar o Ctrl+wheel, o bot compara os campos com
-  essa referencia; se nao alinhar, abre o mapa, volta para a cidade e reaplica
-  o zoom (ate 3 tentativas). Se ainda nao confirmar, ele nao treina com a vista
-  errada. Para ativar/renovar a referencia, abra "Marcar campos de treino" com
-  o zoom ligado e confira os marcadores; se estiverem certos, pode fechar.
-  Sem referencia, o bot ainda renova a camera pelo mapa antes de aplicar.
+  essa referencia. Se nao alinhar, antes de resetar ele tenta LOCALIZAR os
+  campos pela imagem: procura cada campo perto do ponto marcado e, se faltar
+  algum, na cidade inteira. Achando todos, atualiza os pontos so do personagem
+  ativo (nesta sessao; nao mexe nos pontos do F1) e treina. E o caso do F2,
+  que tem os mesmos campos em posicoes diferentes das do F1.
+- Se a busca pela imagem nao encontrar os campos, abre o mapa, volta para a
+  cidade e reaplica o zoom (ate 3 tentativas). Se ainda nao confirmar, nao
+  treina com a vista errada e salva um frame logs/treino_campos_falhou_*.png.
+  Para ativar/renovar a referencia, abra "Marcar campos de treino" com o zoom
+  ligado e confira os marcadores; se estiverem certos, pode fechar. Sem
+  referencia, o bot ainda renova a camera pelo mapa antes de aplicar.
 
 Ordem e prontidao dos modulos
 -----------------------------

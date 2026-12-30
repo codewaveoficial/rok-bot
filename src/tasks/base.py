@@ -1481,6 +1481,7 @@ class TaskContext:
         from src.config import city_zoom_params
         from src.vision.city_zoom import (
             ref_matches_settings,
+            relocate_train_fields,
             verify_train_zoom,
         )
 
@@ -1558,19 +1559,80 @@ class TaskContext:
                     if not check.ok:
                         self.log(
                             f"Zoom NÃO confere: {check.matched}/{check.total} campos "
-                            f"alinhados (mínimo {check.need}; {check.score_text()})."
+                            f"alinhados (mínimo {check.need}; {check.score_text()}). "
+                            "Vou procurar os campos pela imagem..."
                         )
-                        if attempt < max_attempts:
-                            continue
+                        relocated = relocate_train_fields(
+                            shot,
+                            self.instance_cfg.get("building_points") or {},
+                            ref,
+                        )
+                        if relocated.ok:
+                            # Os pontos do F2 (por exemplo) podem estar deslocados
+                            # em relação aos do F1. A imagem achou cada campo:
+                            # atualiza só o personagem ativo e revalida.
+                            points = dict(self.instance_cfg.get("building_points") or {})
+                            points.update(relocated.points)
+                            self.instance_cfg["building_points"] = points
+                            character = self.instance_cfg.get("character")
+                            if isinstance(character, dict):
+                                char_points = dict(character.get("building_points") or {})
+                                char_points.update(relocated.points)
+                                character["building_points"] = char_points
+                            char_label = str(
+                                self.instance_cfg.get("character_label") or "personagem atual"
+                            )
+                            where = (
+                                "busca local"
+                                if relocated.source == "local"
+                                else "busca na cidade inteira"
+                            )
+                            self.log(
+                                f"Campos localizados pela imagem ({relocated.total}/{relocated.total}, "
+                                f"{where}): {relocated.summary()}."
+                            )
+                            self.log(
+                                f"Pontos de treino atualizados para {char_label} "
+                                "(nesta sessão); conferindo a vista novamente..."
+                            )
+                            shot = self.shot(refresh=True)
+                            check = verify_train_zoom(shot, points, ref)
+                            if check.ok:
+                                self.log(
+                                    f"Zoom conferido após localizar os campos: "
+                                    f"{check.matched}/{check.total} alinhados "
+                                    f"({check.score_text()})."
+                                )
+                        if not check.ok:
+                            if not relocated.ok:
+                                found = (
+                                    f" ({len(relocated.pixels)}/{relocated.total} com "
+                                    f"pontuação mínima)"
+                                    if relocated.total
+                                    else ""
+                                )
+                                self.log(
+                                    "Não localizei todos os campos de treino pela "
+                                    f"imagem{found}"
+                                    + (f": {relocated.summary()}." if relocated.summary() else ".")
+                                )
+                            if attempt < max_attempts:
+                                continue
+                            try:
+                                self.save_debug_frame(shot, "treino_campos_falhou")
+                            except Exception:
+                                pass
+                            self.log(
+                                f"Zoom não confirmado após {max_attempts} tentativas — "
+                                "não sigo com a vista errada."
+                            )
+                            return False
+                        # check.ok depois de localizar: já logado acima.
+                    else:
                         self.log(
-                            f"Zoom não confirmado após {max_attempts} tentativas — "
-                            "não sigo com a vista errada."
+                            f"Zoom conferido: {check.matched}/{check.total} campos de "
+                            f"treino alinhados (mínimo {check.need}; {check.score_text()})."
                         )
-                        return False
-                    self.log(
-                        f"Zoom conferido: {check.matched}/{check.total} campos de "
-                        f"treino alinhados (mínimo {check.need}; {check.score_text()})."
-                    )
                 elif fresh and not verify:
                     self.log("Zoom da cidade aplicado (captura de calibração).")
                 else:

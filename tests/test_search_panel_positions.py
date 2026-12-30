@@ -103,9 +103,15 @@ def test_select_resource_stores_icon_position() -> None:
         def __init__(self, hit: MatchResult) -> None:
             self.hit = hit
             self.taps: list[tuple[int, int, str]] = []
+            self.logs: list[str] = []
 
         def shot(self, refresh: bool = False) -> np.ndarray:
-            return np.zeros((720, 1280, 3), dtype=np.uint8)
+            # Ícone de Ouro liberado (colorido): não pode ser confundido com
+            # recurso bloqueado/cinza pela trava de disponibilidade.
+            img = np.zeros((720, 1280, 3), dtype=np.uint8)
+            cx, cy = int(1280 * 0.82), int(720 * 0.86)
+            img[cy - 50 : cy + 50, cx - 50 : cx + 50] = (230, 190, 40)
+            return img
 
         def find_ui(self, shot, names, *, near=None, roi=None):
             return self.hit
@@ -116,6 +122,9 @@ def test_select_resource_stores_icon_position() -> None:
 
         def wait(self, _s: float) -> None:
             pass
+
+        def log(self, message: str) -> None:
+            self.logs.append(message)
 
     # MatchResult guarda o canto; centro = (992+30, 602+30) = (1022, 632)
     hit = MatchResult("search_gold", 992, 602, 0.99, 60, 60)

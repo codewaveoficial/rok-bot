@@ -51,6 +51,14 @@ MARCH_BUTTON = (0.82, 0.88)
 # Popup "Novas tropas" fica no alto à direita (log/foto: ~991,153 em 1280x720)
 NEW_TROOP_SLOT = (0.77, 0.21)
 MARCH_CLOSE = (0.93, 0.12)
+# Cabeçalho/X do painel "Novas tropas" (modal que abre após REUNIR).
+NOVAS_TROPAS_CLOSE = (0.871, 0.058)
+NOVAS_TROPAS_HEADER_ROI = (0.40, 0.035, 0.60, 0.085)
+NO_TROOPS_MSG_ROI = (0.44, 0.24, 0.86, 0.34)
+NO_TROOPS_COUNT_ROI = (0.46, 0.67, 0.86, 0.75)
+NO_TROOPS_BUTTON_ROI = (0.64, 0.83, 0.86, 0.90)
+RESOURCE_ICON_SAT_MIN = 85.0
+RESOURCE_ICON_COLORFUL_MIN = 0.55
 TROOP_PANEL_ROI = (0.02, 0.18, 0.42, 0.88)
 # Template `gather.png` = "Novas tropas"; `reunir.png` = botão REUNIR do painel do nó
 NEW_TROOPS_TEMPLATES = ("gather",)
@@ -1116,6 +1124,138 @@ def has_selectable_troops(shot) -> bool:
     if troop_panel_visible(shot):
         return True
     return march_button_is_ready(shot)
+
+
+def is_novas_tropas_panel(shot) -> bool:
+    """True se o modal "Novas tropas" está aberto (título no cabeçalho)."""
+    try:
+        from src.vision.locator import Roi
+        from src.vision.ocr_buttons import ocr_available, read_text
+
+        if not ocr_available():
+            return False
+        text = read_text(
+            shot, roi=Roi(*NOVAS_TROPAS_HEADER_ROI), psm=6, otsu=False
+        )
+        compact = "".join(ch for ch in text if ch.isalpha())
+        return "novastropas" in compact
+    except Exception:
+        return False
+
+
+def no_troops_to_send(shot) -> bool:
+    """True quando o painel "Novas tropas" diz que não há tropas/unidades.
+
+    O botão MARCHAR continua laranja mesmo com "Sem unidades", então a cor
+    sozinha não serve. O texto do modal é a fonte de verdade:
+    "Nenhuma tropa para enviar em marcha" / "Unidades: 0/11.000" / "Sem unidades".
+    """
+    try:
+        from src.vision.locator import Roi
+        from src.vision.ocr_buttons import ocr_available, read_text
+
+        if not ocr_available():
+            return False
+        msg = read_text(shot, roi=Roi(*NO_TROOPS_MSG_ROI), psm=6)
+        compact = " ".join(msg.split())
+        if any(
+            phrase in compact
+            for phrase in (
+                "nenhuma tropa",
+                "sem unidades",
+                "no troops",
+                "no units",
+                "none selected",
+            )
+        ):
+            return True
+        import re
+
+        count = read_text(shot, roi=Roi(*NO_TROOPS_COUNT_ROI), psm=6)
+        if re.search(r"(unidades|units)\s*:?\s*0\s*/", count):
+            return True
+        button = read_text(shot, roi=Roi(*NO_TROOPS_BUTTON_ROI), psm=6)
+        if "sem unidades" in button or "no units" in button:
+            return True
+    except Exception:
+        return False
+    return False
+
+
+def find_novas_tropas_close(shot) -> tuple[int, int] | None:
+    """X seguro do modal "Novas tropas" (só com o título confirmado).
+
+    O X fica no canto superior direito do modal (fora da área de eventos do
+    jogo, que fica atrás dele). O detector genérico de X às vezes acha pequenos
+    "x" no texto; aqui ampliamos apenas a faixa do cabeçalho e, se o desenho
+    falhar, usamos a coordenada fixa do modal já confirmado pelo título.
+    """
+    if not is_novas_tropas_panel(shot):
+        return None
+    try:
+        import cv2
+
+        from src.vision.close_button import find_close_buttons
+
+        h, w = shot.shape[:2]
+        x0, y0 = int(w * 0.80), 0
+        x1, y1 = int(w * 0.95), int(h * 0.15)
+        crop = shot[y0:y1, x0:x1]
+        if crop.size:
+            scaled = cv2.resize(crop, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+            hits = find_close_buttons(scaled, max_y=1.0, min_score=0.35)
+            if hits:
+                hit = hits[0]
+                return (
+                    int(round(hit.x / 2.0 + x0)),
+                    int(round(hit.y / 2.0 + y0)),
+                )
+    except Exception:
+        pass
+    h, w = shot.shape[:2]
+    return (
+        int(round(w * NOVAS_TROPAS_CLOSE[0])),
+        int(round(h * NOVAS_TROPAS_CLOSE[1])),
+    )
+
+
+def resource_icon_colorfulness(shot, resource: str) -> tuple[float, float] | None:
+    """(saturação média, fração de pixels coloridos) do ícone do recurso.
+
+    Recursos ainda não liberados aparecem **cinzas** na barra do Search; os
+    liberados são coloridos. Medido nos frames reais: bloqueados ~59 de
+    saturação e 0,39 de pixels coloridos; liberados >= 122 e >= 0,79.
+    """
+    point = SEARCH_RESOURCE_ICONS.get(str(resource).lower())
+    if point is None:
+        return None
+    try:
+        import cv2
+        import numpy as np
+
+        h, w = shot.shape[:2]
+        cx, cy = int(round(point[0] * w)), int(round(point[1] * h))
+        hw = max(8, int(round(48 * w / 1280.0)))
+        hh = max(8, int(round(48 * h / 720.0)))
+        region = shot[max(0, cy - hh) : min(h, cy + hh), max(0, cx - hw) : min(w, cx + hw)]
+        if region.size == 0:
+            return None
+        hsv = cv2.cvtColor(region, cv2.COLOR_RGB2HSV)
+        sat = float(hsv[:, :, 1].mean())
+        chroma = region.max(axis=2).astype(np.int16) - region.min(axis=2).astype(np.int16)
+        colorful = float((chroma > 40).mean())
+        return sat, colorful
+    except Exception:
+        return None
+
+
+def resource_icon_locked(shot, resource: str) -> bool:
+    """True se o ícone do recurso está cinza (recurso ainda não liberado)."""
+    info = resource_icon_colorfulness(shot, resource)
+    if info is None:
+        return False  # sem como medir: mantém o comportamento antigo
+    sat, colorful = info
+    return sat < RESOURCE_ICON_SAT_MIN or colorful < RESOURCE_ICON_COLORFUL_MIN
 
 
 def march_button_present(shot) -> tuple[int, int] | None:

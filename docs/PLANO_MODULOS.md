@@ -28,7 +28,7 @@ passo a passo de uso; aqui é o plano técnico.
 | 10 | Pesquisa | cidade (zoom) | ❌ Incompleto (gate bloqueia; cliques cegos) | 10º | Corrigir `can_run`, `research`, OCR de tecnologia/fila, negar gemas | Alto |
 | 11 | Escoteiros | mapa | ❌ Incompleto (inerte sem template; sem confirmação) | 11º | Marcar campo + `explore`, confirmar envio, alinhar gates | Alto |
 | 12 | Bárbaros | mapa | ⚠️ Parcial (cliques por posição; sem confirmação/cooldown) | 12º | `search_barbarian`, confirmar marcha, cooldown/orçamento, GUI `min_level` | Médio |
-| 13 | Coleta no mapa | mapa | ✅ Pronto (recém-validado 3/3) | 13º (último) | Validar interação com marchas de escoteiro/bárbaro na lista Tropas | Baixo |
+| 13 | Coleta no mapa | mapa | ✅ Pronto (validado 3/3; travas de sem tropas/recurso bloqueado em 29/12) | 13º (último) | Validar interação com marchas de escoteiro/bárbaro na lista Tropas; rodar o worker completo após as travas | Baixo |
 
 **Conclusão:** os módulos que já podem rodar na sequência hoje são **Captcha
 (detecção), Pop-ups, Aliança, Coleta cidade, Treino (leidian0), Coletas e o MVP
@@ -282,15 +282,23 @@ e campos marcados em vistas diferentes podiam não ser achados. Agora:
 - **conferência e recuperação (29/12, ~17:45):** depois do Ctrl+wheel,
   `TaskContext._apply_city_zoom` compara recortes 16×12 dos 4 campos com a
   referência (`src/vision/city_zoom.py`): exige ao menos 2 de 4 alinhados.
-  Se não alinhar, loga “Zoom NÃO confere…”, **abre o mapa, volta à cidade e
-  reaplica** (até 3 tentativas); persistindo, retorna falha e **não treina com
-  a vista errada**. Sem referência, renova a câmera pelo mapa antes de aplicar
-  e avisa para remarcar. A referência é salva/renovada ao abrir “Marcar campos
-  de treino” com zoom (os marcadores precisam estar certos);
+  Se não alinhar, loga “Zoom NÃO confere…” e tenta **reencontrar os campos pela
+  imagem** (`relocate_train_fields`): busca cada campo perto do ponto
+  configurado (±140 px) e, se faltar algum, varre a área jogável da cidade.
+  Exige todos os campos com pontuação ≥ 0,45 e em posições distintas. Achando,
+  atualiza os pontos do **personagem ativo** (cópia efetiva + entrada em
+  memória; não sobrescreve os do F1) e revalida;
+- se a busca pela imagem não localizar todos, **abre o mapa, volta à cidade e
+  reaplica** o zoom (até 3 tentativas), tentando localizar de novo. Persistindo,
+  salva `logs/treino_campos_falhou_*.png`, retorna falha e **não treina com a
+  vista errada**. Sem referência, renova a câmera pelo mapa antes de aplicar e
+  avisa para remarcar. A referência é salva/renovada ao abrir “Marcar campos de
+  treino” com zoom (os marcadores precisam estar certos);
 - testes: `test_train_uses_city_zoom_by_default_and_honors_module_toggle`,
   ordem em `test_sequence.py`/`test_worker.py`, `tests/test_city_zoom.py`
-  (referência, overlay de treino, zoom errado, reset/reaplicação, falha segura)
-  e o GUI smoke (35 checks) salva `modules.train.use_zoom` e atualiza o selo.
+  (referência, overlay de treino, zoom errado, reset/reaplicação, falha segura,
+  localização no F2, busca na cidade inteira e rejeição de não-cidade) e o GUI
+  smoke (35 checks) salva `modules.train.use_zoom` e atualiza o selo.
 
 **Validação ao vivo (29/12, ~16:55):** o usuário recalibrou os campos na
 **conta nova** (2 personagens jovens) e rodou o bot. O log mostra “Módulo Treino:
@@ -302,8 +310,24 @@ Estábulo e Oficina de cerco) — treino com zoom **validado ao vivo**.
 nos pontos marcados sem abrir o menu e fallbacks em offsets; o usuário viu a
 cidade fora da altura calibrada. No ciclo seguinte (17:49, após reiniciar), o
 zoom alinhou e os 4 campos foram treinados. A conferência + reset acima foi
-implementada para detectar e corrigir esse caso; **ainda não foi validada ao
-vivo**.
+implementada para detectar e corrigir esse caso; no teste das 18:24–18:44 a
+conferência detectou 0/4 no F2, tentou o reset 3× e **não treinou com a vista
+errada** (falha segura validada ao vivo).
+
+**F2: campos em posições diferentes (29/12, ~18:40):** o teste do usuário
+mostrou o F1 completando os 4 campos e a troca para o F2 sendo confirmada pelo
+✓ às 18:40:46; no F2, porém, a conferência deu **0/4** em todas as 3 tentativas
+e o treino foi pulado. Diagnóstico: o F2 tem os mesmos 4 campos, mas os pontos
+herdados do F1 ficam deslocados (~10–25 px; padrão compatível com câmera ~7%
+mais fechada/layout diferente). **Correção:** antes de desistir/resetar, o bot
+procura cada campo pela imagem (recortes de referência como descritores),
+primeiro perto do ponto herdado e depois na cidade inteira. Achando todos,
+atualiza `building_points` do personagem ativo na sessão e revalida.
+**Validação manual ao vivo no F2 (29/12 ~19:05):** reset + zoom aplicados; a
+busca local achou **Quartel (699,143), Arqueiros (779,194), Estábulo (884,248)
+e Cerco (958,305)** — conferência 4/4 (0,69–0,97) — e o toque em (699,143)
+abriu o painel **Quartel Nível 2**. **Falta rodar o worker completo no F2 com
+essa localização automática** (treino após a troca).
 
 **Riscos.** `_click_treinar` pode cair em botão azul/layout quando a ação
 lida é `ir/unknown` e declarar sucesso só pelo painel sumir; não valida
@@ -554,6 +578,43 @@ só as filas que faltam, preenche vagas, confirma pela lista e volta à cidade.
 Se houver linha não reconhecida, **não envia** e salva `gather_list_debug.png`.
 Fecha o painel Tropas sempre que abre. A coleta sinaliza hibernação/encerramento.
 
+**Travas pós-teste (29/12, 19:35–19:55).** No teste do usuário, a Fila 1
+(Comida) saiu; a Fila 2 (Madeira) abriu o modal **“Novas tropas”** com
+**“Nenhuma tropa para enviar em marcha”**, **“Nenhuma unidade selecionada”** e
+**“Unidades: 0/11.000”**, mas o botão MARCHAR continuava laranja. O bot tentou
+MARCHAR, repetiu, clicou num “X” falso em (655,205) e não conseguiu fechar o
+modal. Além disso, na conta nova (Idade do Bronze) **Pedra e Ouro aparecem
+cinzas** no Search; clicar em Pedra não troca a aba (o painel continua em
+“Bárbaros”) e o bot ajustava nível/BUSCAR no painel errado.
+
+Correções:
+- `no_troops_to_send` (OCR em `gather_ui.py`): lê “Nenhuma tropa para enviar”,
+  “Sem unidades” e “Unidades/Units: 0/…” antes de clicar em MARCHAR; se o
+  primeiro clique passou, a checagem ocorre de novo antes de repetir o clique.
+- `_cancel_march_ui`: tenta primeiro o **back do Android**; se o modal continuar
+  aberto e o título **“Novas tropas”** for confirmado por OCR, clica no **X do
+  cabeçalho** (detectado na faixa superior direita ampliada; fallback na
+  coordenada do modal). O detector genérico de X/`clear_ui` fica por último.
+  Nada de clicar na barra de eventos do topo.
+- `resource_icon_locked`: antes de selecionar, mede saturação e pixels
+  coloridos do ícone do recurso. Ícone cinza = bloqueado; não clica, salva
+  debug, fecha a busca com back e pula a fila. Conta antiga com Pedra liberada
+  continua aceita (ícone colorido).
+- Se todas as filas forem puladas por `no_troops` ou `resource_blocked`, a task
+  marca `skipped_reason` para o worker não tratar como falha de ciclo nem
+  repetir a coleta à toa.
+
+**Evidências/validação:** `tests/fixtures/gather_no_troops_l0.png` (frame real
+do modal sem unidades), `gather_search_locked_l0.png` e
+`gather_search_wood_l0.png` (Pedra/Ouro cinzas no F2; Comida/Madeira coloridas),
+`gather_search_stone_unlocked_l1.png` (Pedra liberada na conta antiga) e
+`gather_troops_available_l0.png` (modal real com 2.570/12.500 unidades, que não
+pode ser confundido com “sem tropas”). No F2, o back fechou o modal “Novas
+tropas” ao vivo; a detecção de “sem tropas” e os ícones bloqueados foram
+validados nos frames reais. Testes: `tests/test_gather_guards.py` (10 testes).
+**Falta rodar o worker completo depois dessas travas** (a coleta normal com
+tropas disponíveis segue igual).
+
 **Riscos / a validar.** Marchas de **bárbaro/escoteiro** ativas na mesma lista
 podem virar linhas “unknown” ou barras genéricas e bloquear o envio; os
 fixtures atuais só têm linhas de coleta. Validar com painel real contendo
@@ -719,8 +780,12 @@ cidade quanto no mapa; a troca **não depende** de `is_in_city`.
     ativo e na escolha do melhor match de nome (`sync_star_characters`). IDs
     longos continuam tolerando um dígito perdido do OCR. Fixture real:
     `tests/fixtures/character_list_f1_f2_l0.png`; testes de visão, descoberta,
-    alvo, rotação e match de ativo. **Falta validar ao vivo o ciclo completo
-    F1 → F2 → F1** com o executável corrigido.
+    alvo, rotação e match de ativo. **Validação ao vivo (29/12, 18:24–18:44):**
+    o F1 completou os 4 campos de treino e a troca **F1 → F2** foi confirmada
+    pelo ✓ às 18:40:46. No F2 o treino foi barrado porque os campos estão em
+    posições diferentes das do F1 (corrigido com a localização pela imagem —
+    ver 3.5). **Falta rodar o ciclo completo F1 → F2 → F1 com o treino do F2**
+    e o retorno ao F1.
 
 **Riscos / próximos passos.**
 - A lista descoberta não é persistida no config; entradas por personagem só
@@ -809,15 +874,15 @@ topo). Os itens abaixo são **capturas PT 1280×720** com a GUI
 
 | Fase | Módulos | Entregável | Critério de aceite |
 |------|---------|------------|--------------------|
-| 0 (feita) | Sequência/prontidão/Treino + guardas | `sequence.py`, ordem no worker/GUI/CLI, readiness cobrindo todos, chaves de Treino, captcha antes de cada tarefa + no `tap_xy` + 2 leituras, popups com guarda de login/retorno honesto/between-phase, Construções MVP | `416+ testes`, `--plan`, smokes, build/release |
+| 0 (feita) | Sequência/prontidão/Treino + guardas | `sequence.py`, ordem no worker/GUI/CLI, readiness cobrindo todos, chaves de Treino, captcha antes de cada tarefa + no `tap_xy` + 2 leituras, popups com guarda de login/retorno honesto/between-phase, Construções MVP | `430+ testes`, `--plan`, smokes, build/release |
 | 1 (parcial) | Captcha + Pop-ups | Feito: guarda antes de cada tarefa e no `tap_xy`, 2 leituras negativas, frame salvo, guarda de login, retorno honesto, limpeza antes do mapa, fixture real da Forja, testes. Falta: template real de captcha, `confirm`/`claim`, fixtures de busca/Tropas/persistência, limpeza no meio da cidade | Testes + pausa/retomada ao vivo; nenhum clique no desafio; captcha real capturado |
 | 2 (MVP validado ao vivo) | Construções | MVP fail-closed: só Prefeitura + cadeia real recursiva, 1 ação/ciclo, nega gemas/speedups, para em obra/fila, confirma por timer (ícone verde), recentraliza/reaplica zoom, cooldown 300 s; testes com frames reais | Bot iniciou **Quartel 10→11** ao vivo (timer 11:10:33, sem gemas/speedups); parada em fila validada; **falta um ciclo de sucesso completo após a correção do OCR do timer** |
 | 3 | Pesquisa | Corrigir gate, capturar `research`, OCR de tecnologia/fila, negar gemas | Testes + 1 pesquisa ao vivo; fila/estado conferidos |
 | 4 | Hospital, Missões, VIP/Taverna | Capturas + OCR restrito + negação; confirmar recompensa/cura; alinhar zoom da Taverna | Testes + validação ao vivo de cada um |
 | 5 | Bárbaros, Escoteiros | `search_barbarian`, confirmar marcha, cooldown/orçamento; validar campo/`explore` | Testes + lista Tropas com marcha mista |
 | 6 | Acabamento | Calibrar leidian1 (Treino), fixtures de outra era, HUD da Aliança | Ciclo completo ao vivo nas duas farms |
-| 7 (feita; reteste ao vivo pendente) | Troca de personagens ESTRELA | `character_ui.py` + `switch_character.py` + rotação no worker + GUI (Configuração) + timeout 1800 s + limiar `city_button` 0,90 + portão de ciclo completo/estrela ativa primeiro + endurecimento do Pop-ups (X de topo e convite sem X) + **F1/F2 quase iguais: não deduplicar cartões da mesma página e respeitar sufixo numérico curto** | 416 testes; roundtrip antigo `rksA001 ↔ RKS Murok 2` com ✓ verde; worker r13 percorreu as tarefas completas; **conta nova: leitura ao vivo confirmou 2 estrelas (17:38/17:47) após a correção F1/F2; falta validar F1 → F2 → F1 ao vivo**; smokes 35/46 |
-| 8 (feita; conferência do zoom a validar ao vivo) | Treino com zoom + layout de conta nova | `modules.train.use_zoom=true` por padrão; `TrainTask` respeita o módulo; Treino no grupo de zoom (antes de Construções); “Marcar campos de treino” e “Marcar lugar vazio” capturam na mesma vista; **referência do zoom + conferência pós-zoom + reset mapa → cidade e reaplicação (até 3×)**; “Personagens” procurado em toda a grade (conta nova: 1ª linha à direita) | 416 testes; GUI smoke 35 checks; **treino com zoom validado pelo usuário (29/12 16:55 e 17:49): 4 campos T1 iniciados**; zoom falhou às 17:40 e motivou a conferência; **falta validar a conferência/reset ao vivo**; falta reteste da troca F1/F2 após a correção |
+| 7 (feita; reteste ao vivo pendente) | Troca de personagens ESTRELA | `character_ui.py` + `switch_character.py` + rotação no worker + GUI (Configuração) + timeout 1800 s + limiar `city_button` 0,90 + portão de ciclo completo/estrela ativa primeiro + endurecimento do Pop-ups (X de topo e convite sem X) + **F1/F2 quase iguais: não deduplicar cartões da mesma página e respeitar sufixo numérico curto** | 430 testes; roundtrip antigo `rksA001 ↔ RKS Murok 2` com ✓ verde; worker r13 percorreu as tarefas completas; **conta nova: leitura ao vivo confirmou 2 estrelas, F1 completou os 4 campos e a troca F1 → F2 foi confirmada pelo ✓ (18:40:46); falta o retorno ao F1 no ciclo completo**; smokes 35/46 |
+| 8 (feita; localização no F2 validada manualmente) | Treino com zoom + layout de conta nova | `modules.train.use_zoom=true` por padrão; `TrainTask` respeita o módulo; Treino no grupo de zoom (antes de Construções); “Marcar campos de treino” e “Marcar lugar vazio” capturam na mesma vista; **referência do zoom + conferência pós-zoom + localização dos campos pela imagem + reset mapa → cidade e reaplicação (até 3×)**; “Personagens” procurado em toda a grade (conta nova: 1ª linha à direita) | 430 testes; GUI smoke 35 checks; **treino com zoom validado (29/12 16:55, 17:49 e F1 às 18:30): 4 campos T1**; conferência barrou o F2 e o reset 3× não alinhou (18:42); **localização automática no F2 validada manualmente (4/4; toque abriu o Quartel Nível 2)**; **falta rodar o worker completo no F2** |
 
 **Por que essa ordem?** Primeiro o que protege a conta (captcha/popups e negação
 de gemas nas Construções), depois os módulos que já têm fluxo/plano mais

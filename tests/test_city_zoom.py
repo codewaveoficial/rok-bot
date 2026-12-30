@@ -116,6 +116,62 @@ def test_zoom_reference_without_points_cannot_confirm() -> None:
     assert cz.verify_train_zoom(_load("city_zoom_ref_l0.png"), POINTS, None).ok is False
 
 
+def test_relocate_train_fields_finds_f2_positions_in_city() -> None:
+    """O F2 tem os mesmos campos, mas ~10–25 px deslocados do F1."""
+    ref = _ref()
+    f2 = _load("city_zoom_f2_l0.png")
+    relocated = cz.relocate_train_fields(f2, POINTS, ref)
+
+    assert relocated.ok is True
+    assert relocated.source == "local"
+    assert relocated.total == 4
+    assert set(relocated.pixels) == set(cz.TRAIN_FIELDS)
+    assert all(score >= cz.RELOCATE_MIN_SCORE for score in relocated.scores.values())
+    # Posições reais do F2 (achadas pela imagem, não herdadas do F1).
+    expected = {
+        "barracks": (705, 126),
+        "archery_range": (790, 181),
+        "stable": (902, 239),
+        "siege_workshop": (982, 301),
+    }
+    for name, (ex, ey) in expected.items():
+        px, py = relocated.pixels[name]
+        assert abs(px - ex) <= 6, (name, px, ex)
+        assert abs(py - ey) <= 6, (name, py, ey)
+        assert relocated.deltas[name][1] < 0  # o layout do F2 está mais acima
+
+    # A mesma referência confirma o zoom nos pontos novos.
+    check = cz.verify_train_zoom(f2, {**POINTS, **relocated.points}, ref)
+    assert check.ok is True
+    assert check.matched == 4
+
+
+def test_relocate_train_fields_global_fallback_when_points_are_far() -> None:
+    """Se o ponto configurado estiver longe, procura na cidade inteira."""
+    ref = _ref()
+    f2 = _load("city_zoom_f2_l0.png")
+    far = {
+        name: [max(0.05, min(0.95, p[0] - 0.30)), min(0.90, p[1] + 0.20)]
+        for name, p in POINTS.items()
+    }
+    relocated = cz.relocate_train_fields(f2, far, ref)
+
+    assert relocated.ok is True
+    assert relocated.source == "global"
+    # Continua achando os campos reais do F2, apesar dos pontos falsos.
+    assert abs(relocated.pixels["barracks"][0] - 705) <= 6
+    assert abs(relocated.pixels["barracks"][1] - 126) <= 6
+    assert abs(relocated.pixels["siege_workshop"][0] - 982) <= 6
+
+
+def test_relocate_train_fields_rejects_non_city_screen() -> None:
+    ref = _ref()
+    unrelated = _load("character_list_f1_f2_l0.png")
+    relocated = cz.relocate_train_fields(unrelated, POINTS, ref)
+    assert relocated.ok is False
+    assert len(relocated.pixels) < 4
+
+
 def _zoom_ctx(frames: list[np.ndarray], ref: dict | None) -> tuple[TaskContext, dict, list[str]]:
     state = {"frame": frames[0], "zooms": 0, "resets": 0, "auto": 0}
     logs: list[str] = []
@@ -157,12 +213,17 @@ def _zoom_ctx(frames: list[np.ndarray], ref: dict | None) -> tuple[TaskContext, 
     return ctx, state, logs
 
 
-def test_zoom_bad_view_resets_via_map_city_and_reapplies() -> None:
+def test_zoom_bad_view_resets_via_map_city_and_reapplies(monkeypatch) -> None:
     ref = _ref()
     correct = _load("city_zoom_ref_l0.png")
     wrong = _other_zoom(correct, 1.2)
     # 1º Ctrl+wheel deixa a cidade errada; após mapa→cidade, o 2º acerta.
     ctx, state, logs = _zoom_ctx([wrong, correct], ref)
+    monkeypatch.setattr(
+        cz,
+        "relocate_train_fields",
+        lambda *a, **k: cz.FieldRelocation(ok=False, total=4),
+    )
 
     assert ctx._apply_city_zoom() is True
 
@@ -175,10 +236,15 @@ def test_zoom_bad_view_resets_via_map_city_and_reapplies() -> None:
     assert any("Zoom conferido: 4/4" in line for line in logs)
 
 
-def test_zoom_never_confirms_and_does_not_continue_wrong() -> None:
+def test_zoom_never_confirms_and_does_not_continue_wrong(monkeypatch) -> None:
     ref = _ref()
     wrong = _other_zoom(_load("city_zoom_ref_l0.png"), 1.2)
     ctx, state, logs = _zoom_ctx([wrong, wrong, wrong], ref)
+    monkeypatch.setattr(
+        cz,
+        "relocate_train_fields",
+        lambda *a, **k: cz.FieldRelocation(ok=False, total=4),
+    )
 
     assert ctx._apply_city_zoom() is False
 
@@ -188,6 +254,36 @@ def test_zoom_never_confirms_and_does_not_continue_wrong() -> None:
     assert state["auto"] == 0
     assert any("não confirmado após 3 tentativas" in line for line in logs)
     assert any("não sigo com a vista errada" in line for line in logs)
+
+
+def test_zoom_relocates_fields_for_second_character_without_reset() -> None:
+    """F2 herda os pontos do F1: a imagem reencontra os campos e treina."""
+    ref = _ref()
+    f2 = _load("city_zoom_f2_l0.png")
+    ctx, state, logs = _zoom_ctx([f2], ref)
+    character = {
+        "id": "auto_f2",
+        "label": "FD F2",
+        "building_points": dict(POINTS),
+    }
+    ctx.instance_cfg["character"] = character
+    ctx.instance_cfg["character_label"] = "FD F2"
+
+    assert ctx._apply_city_zoom() is True
+
+    assert state["resets"] == 0  # não precisou resetar: os campos estavam lá
+    assert state["zooms"] == 1
+    assert state["auto"] == 1
+    assert any("Zoom NÃO confere" in line for line in logs)
+    assert any("Campos localizados pela imagem (4/4" in line for line in logs)
+    assert any("Pontos de treino atualizados para FD F2" in line for line in logs)
+    assert any("Zoom conferido após localizar os campos" in line for line in logs)
+    # O personagem ativo (F2) fica com os pontos novos; a cópia efetiva também.
+    for points in (ctx.instance_cfg["building_points"], character["building_points"]):
+        assert abs(points["barracks"][0] * 1280 - 705) <= 6
+        assert abs(points["barracks"][1] * 720 - 126) <= 6
+        assert abs(points["siege_workshop"][0] * 1280 - 982) <= 6
+        assert abs(points["siege_workshop"][1] * 720 - 301) <= 6
 
 
 def test_zoom_without_reference_resets_camera_before_applying() -> None:

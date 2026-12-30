@@ -55,8 +55,8 @@ os templates não batem.
 
 | Módulo | Status | Como funciona | Pré-requisito |
 |--------|--------|---------------|---------------|
-| **Treino** | ✅ Pronto (calibrado na leidian0) | Fluxo completo: campo → vazio → campo, tier T1–T5, TREINAR com confirmação e retry; cooldown 180 s. **Usa o zoom da cidade por padrão** (`modules.train.use_zoom=true`) para achar os 4 campos em qualquer lugar; a vista é aplicada antes do treino. **Confere os 4 campos contra a referência da calibração** e, se não alinhar, abre o mapa, volta à cidade e reaplica o zoom (até 3 tentativas). A prontidão usa as chaves reais (`archery_range`/`siege_workshop`) e exige ao menos 1 campo marcado | Marcar os 4 campos + lugar vazio **na mesma vista do módulo** (com zoom, por padrão) + calibrar tiers. A leidian1 ainda está sem marcações |
-| **Coletas (mapa)** | ✅ Pronto | **5 filas**, cada uma com **recurso + nível** (pode repetir o mesmo recurso, ex.: 3× Madeira). Cidade → mapa → lupa → recurso → zera o nível e sobe até o escolhido → BUSCAR → marcha; se não houver campo no nível, tenta os níveis abaixo. Antes de enviar, lê a lista **Tropas** e identifica o que já está coletando **por recurso** (barras verdes + miniaturas; "a caminho" pelo texto do alvo): envia **só as filas que faltam**; se todas as filas marcadas já estiverem ativas, volta à cidade e **hiberna** pelo tempo sorteado na faixa | Filas marcadas na aba Coletas + templates |
+| **Treino** | ✅ Pronto (calibrado na leidian0) | Fluxo completo: campo → vazio → campo, tier T1–T5, TREINAR com confirmação e retry; cooldown 180 s. **Usa o zoom da cidade por padrão** (`modules.train.use_zoom=true`) para achar os 4 campos em qualquer lugar; a vista é aplicada antes do treino. **Confere os 4 campos contra a referência da calibração** e, se não alinhar, abre o mapa, volta à cidade e reaplica o zoom (até 3 tentativas). Se os pontos herdados não servirem para o personagem (ex.: F2), **procura cada campo pela imagem** perto do ponto ou na cidade inteira, atualiza os pontos do ativo e revalida. A prontidão usa as chaves reais (`archery_range`/`siege_workshop`) e exige ao menos 1 campo marcado | Marcar os 4 campos + lugar vazio **na mesma vista do módulo** (com zoom, por padrão) + calibrar tiers. A leidian1 ainda está sem marcações |
+| **Coletas (mapa)** | ✅ Pronto | **5 filas**, cada uma com **recurso + nível** (pode repetir o mesmo recurso, ex.: 3× Madeira). Cidade → mapa → lupa → recurso → zera o nível e sobe até o escolhido → BUSCAR → marcha; se não houver campo no nível, tenta os níveis abaixo. Antes de enviar, lê a lista **Tropas** e identifica o que já está coletando **por recurso** (barras verdes + miniaturas; "a caminho" pelo texto do alvo): envia **só as filas que faltam**; se todas as filas marcadas já estiverem ativas, volta à cidade e **hiberna** pelo tempo sorteado na faixa. **Recurso ainda bloqueado (ícone cinza no Search, ex.: Pedra/Ouro na conta nova) é pulado sem clicar**; se o modal **“Novas tropas”** disser “Nenhuma tropa para enviar em marcha”/“Unidades: 0/…”, o bot fecha com **back** e cancela as filas restantes | Filas marcadas na aba Coletas + templates |
 | **Coleta na cidade** | ✅ Pronto | Na cidade, reconhece as bolhas de recurso (milho/comida, tora/madeira, pedra, moeda/ouro) pelo **ícone dentro do cartão** — funciona tanto com o cartão bege quanto com o branco (as bolhas pulsam) — e toca **uma vez por tipo**: no jogo, 1 toque coleta todas as bolhas daquele recurso (validado ao vivo: 3 comidas, 2 pedras, 2 madeiras e 2 ouros sumiram, um tipo por toque). Redetecta ao fim de cada passada, só repete para o que ficou e nunca clica onde a bolha já sumiu. Não confunde com setas de upgrade, treino ou balões de texto; só age com a HUD da cidade (martelo/globo) e fora da tela de login | Módulo **Coleta cidade** ligado (novo padrão: ligado; aparece em **Bot → Central → Módulos**). Não precisa capturar template |
 | **Aliança (ajuda)** | ✅ Pronto | No canto inferior direito, quando há ajuda pendente, aparece a bolha branca com o **aperto de mão** (Ajuda da Aliança) e um badge vermelho. O bot reconhece o aperto de mão pelo ícone (template embutido — não confunde com o badge vermelho do menu azul), toca **uma vez** e o jogo **ajuda todos os membros de uma vez** (toast “Você ajudou todos os membros.”); o widget some. Confirma pelo toast e/ou pelo desaparecimento do botão. Se o toque for engolido, repete uma vez; se não confirmar, **não** declara sucesso. Não abre painel nem procura “Ajudar tudo” (nessa versão o toque já ajuda todos) | Módulo **Aliança** ligado (novo padrão: ligado) e a conta estar em uma aliança. Não precisa capturar template |
 | **Pop-ups** | ✅ Pronto (sempre ativo) | Fecha X por **forma** (cinza/branco/dourado/vermelho), cor ou template; promo/loja só com **back** (validado ao vivo em “ESPECIAIS DA FORJA”); **não clica em X da barra de eventos/topo** (nem X vermelho/claro fora de painel) e **não clica em convite de aliança sem X confiável**; não mexe em treino/upgrade/Tropas; guarda de login; se o popup persistir, avisa e **não** declara sucesso; roda de novo antes do mapa | `close`; `confirm`/`claim` ajudam em recompensa |
@@ -134,9 +134,9 @@ escolha a **FARM** no menu do topo e use as **abas principais**:
   - **✨ Ativar recomendados**: liga em um clique os módulos seguros (Pop-ups, Coleta cidade, Aliança) e os que já têm pré-requisitos (Treino se há campos/templates, Coletas se há recursos marcados)
 - **Módulos**: cards com status (Pronto/Parcial/Incompleto) de todos os módulos (Treino, Construções, Coletas, Coleta cidade, Hospital, Missões, VIP, Aliança, Pesquisa, Escoteiros, Bárbaros, Pop-ups)
   - **Pronto para rodar**: valida os pré-requisitos dos módulos ativos (farm selecionada, campos de treino, recursos de coleta, templates…) com ✔/⚠/✖. O botão **Verificar** escreve as pendências no console
-- **Treino** — **checkbox “Usar zoom da cidade no treino”** (ligado por padrão), marcar os 4 campos, lugar vazio, tier por prédio, calibrar ícones T1–T5. Ao mudar o zoom, remarcar campos + lugar vazio na mesma vista. A captura com zoom salva a referência usada para conferir a vista depois; se os marcadores já estiverem certos, basta abrir “Marcar campos de treino” e fechar
+- **Treino** — **checkbox “Usar zoom da cidade no treino”** (ligado por padrão), marcar os 4 campos, lugar vazio, tier por prédio, calibrar ícones T1–T5. Ao mudar o zoom, remarcar campos + lugar vazio na mesma vista. A captura com zoom salva a referência usada para conferir a vista depois; se os marcadores já estiverem certos, basta abrir “Marcar campos de treino” e fechar. Se um personagem tiver os campos em outra posição (ex.: F2), o bot procura cada campo pela imagem e atualiza os pontos só daquele personagem nesta sessão
 - **Construções** — marcar Prefeitura, Academia, Hospital, Taverna, Campo de escoteiros etc.
-- **Coletas** — **5 filas de marcha**, cada uma com **recurso** (Comida/Madeira/Pedra/Ouro) e **nível** (1–12). Marque as filas que o bot deve enviar; pode repetir o mesmo recurso (ex.: 3× Madeira) — cada fila marcada envia 1 marcha. Antes de enviar, o bot confere a lista **Tropas** e envia só as filas que ainda não estão coletando
+- **Coletas** — **5 filas de marcha**, cada uma com **recurso** (Comida/Madeira/Pedra/Ouro) e **nível** (1–12). Marque as filas que o bot deve enviar; pode repetir o mesmo recurso (ex.: 3× Madeira) — cada fila marcada envia 1 marcha. Antes de enviar, o bot confere a lista **Tropas** e envia só as filas que ainda não estão coletando. Recursos ainda não liberados (ícone cinza) são pulados; fila sem tropas fecha o modal “Novas tropas” e cancela as restantes
 - **Hibernação** — faixa de pausa **mín–máx** em minutos (padrão **5–10**): a cada rodada o bot sorteia um tempo dentro da faixa. `0` desliga. Mostra também a ordem do ciclo
 - **Configuração** — Testar ADB, Ajustar 1280×720, Capturar template, Diagnóstico, Teste seco, Acordar tela
 - Atalho **Ir para o Bot →** no topo, para pular os passos já configurados
@@ -530,8 +530,10 @@ Os 4 campos e o lugar vazio precisam ser marcados na mesma vista do módulo;
 `Marcar campos de treino` e `Marcar lugar vazio` já capturam com o zoom do
 Treino. A captura com zoom também grava `instances.<nome>.train_zoom_ref`
 (recortes compactos dos 4 campos, ~1 KB) — é a referência para o bot conferir
-a altura do zoom antes de treinar. Se o zoom configurado mudar, a referência
-antiga é ignorada; remarcar os campos cria uma nova.
+a altura do zoom e reencontrar os campos pela imagem quando os pontos de um
+personagem não batem. Se o zoom configurado mudar, a referência antiga é
+ignorada; remarcar os campos cria uma nova. Os pontos relocalizados ficam na
+entrada do personagem ativo **nesta sessão** (não são gravados no config).
 Exemplo comentado: `config.example.json`.
 
 Se o ADB do LDPlayer usar outra porta, defina `adb_serial_overrides`:
@@ -651,8 +653,9 @@ Checklist para entregar a um amigo/cliente:
 | Bot não fecha popup de evento/loja | X cinza/dourado fora da faixa do detector antigo | Popups de evento/loja (forja, oferta) são fechados com o **back do Android** — o bot não clica em X/botões de compra nesses painéis. Se persistir, veja `logs/popup_persistiu_*.png` e o **Teste seco** |
 | Popup de forja/loja tocava em "comprar gemas" | X por cor/forma errava o alvo dentro do painel | Corrigido: para painel promocional o bot usa só o back do Android; `clear_ui` também prefere o back nesses casos |
 | Treino rodava com a vista do mapa | `prepare_city_view` pulava o retorno à cidade quando `gather` estava ligado | Corrigido: `prepare_city_view` sempre garante a cidade e `TrainTask` confirma `is_in_city` antes de treinar (volta pelo castelo) |
-| Treino não acha os campos / clica no lugar errado depois de mudar o zoom | Pontos (campos ou `empty_click`) marcados na vista oposta à do módulo, ou Ctrl+wheel não deixou a cidade na mesma altura | Use **Treino → Marcar campos de treino** e **Marcar lugar vazio** com o checkbox de zoom no mesmo estado. Com referência salva, o bot confere os 4 campos após o zoom e, se não alinhar, abre o mapa, volta à cidade e reaplica (até 3×). Sem referência, ele renova a câmera pelo mapa antes de aplicar. Para ativar/renovar a referência, abra **Marcar campos de treino** com zoom (os marcadores precisam estar certos) |
-| 2ª/3ª fila de coleta "buga" e volta para a cidade | Conta sem vaga de marcha ou sem tropa suficiente: o botão MARCHAR fica desabilitado | Não é bug: o bot detecta, avisa "sem tropas/marcha livre; cancelando as filas restantes", fecha o painel com o back e volta à cidade. Aumente as vagas de marcha (Prefeitura/Centro de Aliança) ou reduza as filas. O `_open_search` também foi corrigido: se o painel de busca não abrir, reclica a lupa (até 3 tentativas) e retorna falha em vez de clicar às cegas no mapa |
+| Treino não acha os campos / clica no lugar errado depois de mudar o zoom ou trocar de personagem | Pontos (campos ou `empty_click`) marcados na vista oposta à do módulo, Ctrl+wheel não deixou a cidade na mesma altura, ou o personagem tem os campos em posições diferentes (ex.: F2 herda os pontos do F1) | Use **Treino → Marcar campos de treino** e **Marcar lugar vazio** com o checkbox de zoom no mesmo estado. Com referência salva, o bot confere os 4 campos após o zoom; se não alinhar, **tenta reencontrá-los pela imagem** (perto do ponto e depois na cidade inteira), atualiza os pontos do personagem ativo e revalida. Se não localizar, abre o mapa, volta à cidade e reaplica (até 3×) e, se ainda falhar, não treina. Sem referência, renova a câmera pelo mapa antes de aplicar. Para ativar/renovar a referência, abra **Marcar campos de treino** com zoom (os marcadores precisam estar certos) |
+| 2ª/3ª fila de coleta “buga”, não sai do painel ou não confirma a marcha | Sem tropa/vaga sobrando: o jogo abre **“Novas tropas”** com **“Nenhuma tropa para enviar em marcha”** e **“Unidades: 0/…”**, mas o botão MARCHAR continua laranja | Corrigido: o bot lê o texto do modal (OCR) antes de clicar em MARCHAR; com 0 unidades, cancela as filas restantes, fecha o painel com **back do Android** (e, se preciso, no X do cabeçalho confirmado pelo título “Novas tropas”), sem clicar na barra de eventos. Aumente as tropas/vagas ou reduza as filas. O `_open_search` também foi corrigido: se o painel não abrir, reclica a lupa (até 3 tentativas) e retorna falha em vez de clicar às cegas |
+| Fila de Pedra/Ouro “buga” na coleta | O recurso ainda não está liberado na conta: o ícone fica **cinza** no Search e o toque não troca a aba (o painel continua em “Bárbaros”); o bot tentava nível/BUSCAR no painel errado | Corrigido: antes de clicar, o bot mede a cor/saturação do ícone do recurso. Ícone cinza (ex.: Pedra/Ouro na conta nova em Idade do Bronze) é **pulado com aviso**, a busca é fechada com back e as demais filas seguem. A verificação foi validada com frames reais (bloqueados ~59 de saturação; liberados ≥ 122) |
 | Treino fica em IDLE com "condição ainda não pronta" | Falso positivo de overlay na cidade (`blue_panel` em tela escura/azulada ou convite de aliança detectado com botões azuis soltos) | Corrigido: `blue_panel` exige azul vivo; o convite de aliança exige os 2 botões colados e da mesma altura; o OCR não casa mais tokens de 1 letra com "prefeitura". Se continuar, rode `python -m src.cli --probe` e veja a linha `Tela:` |
 | Cidade lida como mapa / Coleta cidade "vista da cidade indisponível" | O botão de **mapa** da cidade casava com o template `city_button` a ~0.825 (limiar antigo 0.80) | Corrigido: limiar do `city_button` subiu para **0.90** (mapa real ~0.997); a troca de personagens também não depende de `is_in_city` (toca o avatar direto). Rode `--probe` para conferir `Tela:` |
 | Troca de personagens não abre a lista / fica voltando | OCR de "Personagens" falhou, layout de Configurações diferente por conta, ou a tela foi lida como Perfil (banner "Governador ...") | Corrigido: `looks_like_profile` exige "PERFIL" ou rótulos da barra do perfil; o bloco "Personagens" é procurado pelo rótulo em **toda a grade** (conta antiga: 2ª linha à esquerda; conta nova: 1ª linha à direita) — sem ponto fixo. A engrenagem ainda tem fallback visual (0.848,0.820). Veja `logs/troca_timeout_*.png` / `logs/personagem_alvo_*.png` |
@@ -777,8 +780,9 @@ entre páginas (rolagem); sufixo numérico curto diferente (`F1`/`F2`) identific
 personagem diferente no alvo, no ✓ verde, no ativo e no melhor match de nome.
 Evidência/fixture: `tests/fixtures/character_list_f1_f2_l0.png`. Coberto por
 testes de visão, descoberta, alvo e rotação. A leitura ao vivo já confirmou
-**2 estrelas** (17:38:57 e 17:47:56); **falta validar ao vivo o ciclo completo
-F1 → F2 → F1**.
+**2 estrelas**; no teste das 18:24 a troca **F1 → F2** foi confirmada pelo ✓
+às 18:40:46 e o F1 completou os 4 campos de treino. **Falta validar o ciclo
+completo com o treino do F2 após a correção de localização dos campos.**
 
 **Conferência do zoom e recuperação (29/12 ~17:45):** no ciclo das 17:40 o
 log mostrou cliques nos pontos marcados sem abrir o menu do campo e fallbacks
@@ -791,15 +795,69 @@ depender disso, foi implementada uma conferência:
   `train_zoom_ref` (recortes 16×12 normalizados de cada campo, ~1 KB no total);
 - no runtime, depois do Ctrl+wheel o bot compara os recortes atuais com a
   referência. Se pelo menos 2 dos 4 campos estiverem alinhados, o zoom é aceito;
-- se não alinhar, loga “Zoom NÃO confere…”, **abre o mapa, volta à cidade e
-  reaplica** (até 3 tentativas). Se ainda falhar, **não treina com a vista
-  errada**;
+- se não alinhar, loga “Zoom NÃO confere…” e tenta **reencontrar cada campo
+  pela imagem** (`relocate_train_fields`, `src/vision/city_zoom.py`): procura
+  o recorte de cada campo perto do ponto configurado (±140 px) e, se faltar
+  algum, varre a área jogável da cidade. Exige todos os campos com pontuação
+  ≥ 0,45 e em posições distintas. Achando, atualiza os pontos do personagem
+  ativo (cópia efetiva e entrada em memória, sem sobrescrever os do F1) e
+  revalida a vista;
+- se não localizar os campos, **abre o mapa, volta à cidade e reaplica** o
+  zoom (até 3 tentativas) e tenta a busca de novo. Se ainda falhar, salva um
+  frame `logs/treino_campos_falhou_*.png` e **não treina com a vista errada**;
 - sem referência, o bot renova a câmera pelo mapa antes de aplicar o zoom e
   avisa no log; para ativar/renovar a conferência, abra **Treino → Marcar campos
   de treino** com o zoom ligado e confira os marcadores (se estiverem certos,
   pode só fechar: a referência é salva).
 
-Testes novos em `tests/test_city_zoom.py` (referência, overlay de treino,
-zoom/deslocamento errado, reset e reaplicação, falha segura após 3 tentativas);
-**a conferência nova ainda não foi validada ao vivo**. 416 testes passaram e o
-GUI layout smoke tem 35 checks.
+Testes em `tests/test_city_zoom.py` (referência, overlay de treino, zoom/
+deslocamento errado, reset e reaplicação, falha segura após 3 tentativas,
+localização no F2, busca na cidade inteira e rejeição de tela que não é
+cidade). **Validação ao vivo:** no teste do usuário (18:24–18:44), o F1 fez os
+4 campos e a troca para o F2 foi confirmada; no F2 a conferência detectou
+**0/4**, tentou o reset 3 vezes, não confirmou e **não treinou com a vista
+errada** (como projetado). Na validação manual no F2 (29/12 ~19:05), após
+reset + zoom, a busca local achou os campos em **Quartel (699,143), Arqueiros
+(779,194), Estábulo (884,248) e Cerco (958,305)** — 4/4 alinhados — e o toque
+no ponto do Quartel abriu o painel **Quartel Nível 2**. **Falta rodar o worker
+completo no F2 com a localização automática** (o treino do F2 após a troca).
+430 testes passaram e o GUI layout smoke tem 35 checks.
+
+**Coleta: sem tropas e recurso bloqueado (29/12 ~19:35–19:55):** no teste do
+usuário, a Fila 1 (Comida) saiu; a Fila 2 (Madeira) abriu **“Novas tropas”**
+com **“Nenhuma tropa para enviar em marcha”**, **“Nenhuma unidade
+selecionada”** e **“Unidades: 0/11.000”**, mas o botão MARCHAR continuava
+laranja e o bot ficou tentando MARCHAR/“X painel marcha” sem conseguir sair.
+Correções:
+
+- **Sem tropas:** o bot lê o texto do modal por OCR (`no_troops_to_send`) antes
+  de clicar em MARCHAR; com “Nenhuma tropa”/“Unidades: 0/…” ele **não clica**,
+  cancela as filas restantes e fecha o modal. Se o primeiro clique passou, a
+  checagem também ocorre antes de repetir o clique.
+- **Fechar o modal:** o fechamento agora tenta primeiro o **back do Android**
+  (não clica em HUD/eventos) e, se preciso, o **X do cabeçalho do “Novas
+  tropas”**, confirmado pelo título via OCR e detectado na faixa superior
+  direita (ou na coordenada do modal); o detector genérico de X continua como
+  último recurso. Se todas as filas foram puladas por falta de tropas, a task
+  marca `skipped_reason="no_troops"` para o worker não repetir o ciclo como
+  falha.
+- **Recurso bloqueado:** no F2 em Idade do Bronze, **Pedra e Ouro estão
+  cinzas** no Search; tocar em Pedra não muda a aba (o painel continua em
+  “Bárbaros”). Antes de clicar, o bot mede saturação/pixels coloridos do ícone
+  (`resource_icon_locked`). Ícone cinza → **não clica**, registra o bloqueio,
+  fecha a busca com back, pula a fila e segue para as próximas. A conta antiga,
+  com Pedra liberada, continua sendo aceita (ícone colorido).
+- Se todas as filas forem puladas por bloqueio, a task marca
+  `skipped_reason="resource_blocked"` e volta à cidade sem repetir a coleta à
+  toa.
+
+**Evidências:** frames reais `tests/fixtures/gather_no_troops_l0.png`
+(“Novas tropas” sem unidades), `gather_search_locked_l0.png` /
+`gather_search_wood_l0.png` (Pedra/Ouro cinzas no F2),
+`gather_search_stone_unlocked_l1.png` (Pedra liberada na conta antiga) e
+`gather_troops_available_l0.png` (painel com 2.570/12.500 unidades). No F2, o
+back fechou o modal “Novas tropas” ao vivo; a detecção de “sem tropas” foi
+validada no frame real do seu teste. **Falta rodar o worker completo depois
+dessas travas** (a coleta com tropas disponíveis segue igual). Testes novos em
+`tests/test_gather_guards.py`; 430 testes passaram e o GUI layout smoke tem 35
+checks.

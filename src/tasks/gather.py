@@ -34,11 +34,16 @@ from src.vision.gather_ui import (
     find_march_button_color,
     find_march_queue_toggle,
     find_novas_tropas_button,
+    find_novas_tropas_close,
     find_reunir_button_debug,
     find_search_buscar,
     find_search_level_controls,
+    is_novas_tropas_panel,
     troops_panel_open,
     has_selectable_troops,
+    no_troops_to_send,
+    resource_icon_colorfulness,
+    resource_icon_locked,
     troop_panel_visible,
     is_search_panel_really_open,
     level_controls_from_buscar,
@@ -96,6 +101,10 @@ class GatherTask(BaseTask):
         # Motivo de ter pulado o envio (o worker usa "active_gathers" para
         # hibernar de novo e checar depois, em vez de reenviar as filas).
         self.skipped_reason: str | None = None
+        self._no_troops_hit = False
+        self._blocked_resources: list[str] = []
+        self._clean_skips = 0
+        self._hard_failures = 0
         queues = enabled_gather_queues(ctx.instance_cfg)
         if not queues:
             queues = enabled_gather_queues(ctx.config)
@@ -177,6 +186,7 @@ class GatherTask(BaseTask):
                         f"Fila {idx}: não consegui garantir o mapa — "
                         "cancelando as filas restantes."
                     )
+                    self._hard_failures += 1
                     break
 
             # Se não achar campo no nível pedido, tenta os níveis abaixo até o 1.
@@ -186,12 +196,27 @@ class GatherTask(BaseTask):
                     break
                 if not self._open_search(ctx):
                     ctx.log(f"Fila {idx}: falha ao abrir a lupa.")
+                    self._hard_failures += 1
                     break
                 if not self._select_resource(ctx, resource):
-                    ctx.log(f"Fila {idx}: não selecionei o recurso {label}.")
+                    if getattr(self, "_last_resource_blocked", None):
+                        ctx.log(
+                            f"Fila {idx}: {label} ainda não está liberado para coleta "
+                            "nesta conta (ícone cinza/bloqueado) — pulando a fila."
+                        )
+                        self._save_reunir_debug(
+                            ctx, None, note=f"recurso_bloqueado_{resource}"
+                        )
+                        self._close_search_panel(ctx)
+                        self._blocked_resources.append(label)
+                        self._clean_skips += 1
+                    else:
+                        ctx.log(f"Fila {idx}: não selecionei o recurso {label}.")
+                        self._hard_failures += 1
                     break
                 if not self._set_level_from_one(ctx, level):
                     ctx.log(f"Fila {idx}: falha ao ajustar nível para {level}.")
+                    self._hard_failures += 1
                     break
                 result = self._search_and_march(
                     ctx, queue_no=idx, label=label, level=level
@@ -204,6 +229,8 @@ class GatherTask(BaseTask):
                         f"Fila {idx}: sem tropas/marchas livres — cancelando filas restantes."
                     )
                     self._cancel_march_ui(ctx)
+                    self._no_troops_hit = True
+                    self._clean_skips += 1
                     cancel_rest = True
                     break
                 if result == "not_found" and level > 1:
@@ -215,6 +242,7 @@ class GatherTask(BaseTask):
                 if result == "fail":
                     # Painel pode ter ficado aberto: fecha sem clicar no topo.
                     self._cancel_march_ui(ctx)
+                    self._hard_failures += 1
                 break
             if cancel_rest:
                 break
@@ -250,6 +278,20 @@ class GatherTask(BaseTask):
                             )
                         ctx.go_city()
                         return True
+            if self._clean_skips and not self._hard_failures:
+                # Todas as filas tentadas foram puladas por motivo conhecido
+                # (recurso bloqueado ou sem tropas). Não é falha de ciclo:
+                # o worker pode seguir sem repetir a coleta à toa.
+                self.skipped_reason = (
+                    "no_troops" if self._no_troops_hit else "resource_blocked"
+                )
+                if self._no_troops_hit:
+                    ctx.log("Coleta: sem tropas disponíveis para novas marchas.")
+                elif self._blocked_resources:
+                    ctx.log(
+                        "Coleta: nenhum recurso liberado entre as filas restantes "
+                        f"({', '.join(self._blocked_resources)})."
+                    )
             ctx.log("Coleta: nenhuma marcha enviada.")
             ctx.go_city()
             return False
@@ -674,6 +716,24 @@ class GatherTask(BaseTask):
         label = GATHER_RESOURCE_LABELS.get(resource, resource)
         shot = ctx.shot(refresh=True)
         width = shot.shape[1]
+        self._last_resource_blocked = None
+
+        # Recurso ainda não liberado aparece cinza na barra do Search. Clicar
+        # nele não troca a aba (o painel fica em "Bárbaros") e o bot acabava
+        # ajustando nível/BUSCAR no recurso errado. Verifica antes de tocar.
+        if resource_icon_locked(shot, resource):
+            self._last_resource_blocked = resource
+            info = resource_icon_colorfulness(shot, resource)
+            detail = (
+                f"saturação {info[0]:.0f}, pixels coloridos {info[1] * 100:.0f}%"
+                if info is not None
+                else "ícone sem cor"
+            )
+            ctx.log(
+                f"Coleta: recurso {label} ainda não está liberado "
+                f"(ícone cinza: {detail}) — não clico."
+            )
+            return False
 
         # 1) Template do ícone
         names = list(SEARCH_RESOURCE_TEMPLATES.get(resource, ()))
@@ -1161,6 +1221,17 @@ class GatherTask(BaseTask):
 
         shot = ctx.shot(refresh=True)
         matcher = getattr(ctx, "matcher", None)
+        # O botão MARCHAR fica laranja mesmo com "Sem unidades". O modal avisa
+        # "Nenhuma tropa para enviar em marcha" / "Unidades: 0/..."; nesse caso
+        # não clica nem insiste: fecha e cancela as filas restantes.
+        if no_troops_to_send(shot):
+            ctx.log(
+                f"Fila {queue_no}: painel 'Novas tropas' sem tropas disponíveis "
+                "(Nenhuma tropa para enviar / 0 unidades) — fechando e cancelando "
+                "as filas restantes."
+            )
+            self._save_reunir_debug(ctx, None, note="sem_tropas")
+            return "no_troops"
         if not has_selectable_troops(shot) or not march_button_is_ready(shot):
             ctx.log(f"Fila {queue_no}: painel sem tropas ou Marchar desabilitado.")
             return "no_troops"
@@ -1271,6 +1342,12 @@ class GatherTask(BaseTask):
                 and elapsed > retry_after_s
                 and troop_panel_visible(shot)
             ):
+                if no_troops_to_send(shot):
+                    ctx.log(
+                        f"Fila {queue_no}: painel sem tropas disponíveis — "
+                        "não repito o clique; cancelando as filas restantes."
+                    )
+                    return "no_troops"
                 ctx.log(f"Fila {queue_no}: MARCHAR ainda disponível — repetindo o clique.")
                 ctx.tap_xy(march_pt[0], march_pt[1], "Marchar (repetir)")
                 retapped = True
@@ -1570,21 +1647,77 @@ class GatherTask(BaseTask):
         except Exception as exc:
             ctx.log(f"Coleta: falha ao salvar debug REUNIR: {exc}")
 
+    def _close_search_panel(self, ctx: TaskContext) -> bool:
+        """Fecha o painel de busca com back (sem clicar na barra de eventos)."""
+        matcher = getattr(ctx, "matcher", None)
+        for _ in range(2):
+            shot = ctx.shot(refresh=True)
+            if not is_search_panel_really_open(shot, matcher):
+                return True
+            try:
+                ctx.device.back()
+            except Exception:
+                break
+            ctx.wait(0.5)
+        closed = not is_search_panel_really_open(ctx.shot(refresh=True), matcher)
+        if not closed:
+            ctx.log("Coleta: painel de busca não fechou com back — sigo com o mapa.")
+        return closed
+
     def _cancel_march_ui(self, ctx: TaskContext) -> None:
         """Fecha painel de marcha/busca **sem clicar às cegas no topo da tela**.
 
-        O topo direito é onde ficam os ícones de evento/loja: um clique ali abre
-        um popup e atrapalha a fila seguinte. Aqui só fechamos com o X detectado
-        (por forma ou vermelho) e com ``clear_ui``, que nunca usa ESC nem o
-        canto superior direito.
+        O topo direito do jogo é a barra de eventos/loja; por isso o fechamento
+        começa pelo **back do Android** (não clica em nada) e só usa o X do
+        cabeçalho quando o próprio modal "Novas tropas" foi confirmado por OCR.
         """
         shot = ctx.shot(refresh=True)
-        if not march_panel_open(shot) and not is_search_panel_really_open(
-            shot, getattr(ctx, "matcher", None)
-        ):
+        matcher = getattr(ctx, "matcher", None)
+        panel = march_panel_open(shot)
+        search = is_search_panel_really_open(shot, matcher)
+        if not panel and not search:
             ctx.clear_ui(rounds=1)
             return
 
+        # 1) Back do Android: fecha modais de tropa/busca com segurança.
+        device = getattr(ctx, "device", None)
+        if device is not None and hasattr(device, "back"):
+            try:
+                device.back()
+                ctx.wait(0.65)
+                after = ctx.shot(refresh=True)
+                if not march_panel_open(after) and not is_search_panel_really_open(
+                    after, matcher
+                ):
+                    ctx.log("Coleta: painel fechado com back do Android.")
+                    return
+                shot = after
+                ctx.log(
+                    "Coleta: back não fechou o painel — tentando o X do próprio modal."
+                )
+            except Exception as exc:
+                ctx.log(f"Coleta: back para fechar painel falhou ({exc}).")
+
+        # 2) X do cabeçalho do "Novas tropas" — só com o título confirmado.
+        if is_novas_tropas_panel(shot):
+            try:
+                pt = find_novas_tropas_close(shot)
+                if pt is not None:
+                    ctx.tap_xy(pt[0], pt[1], "X Novas tropas")
+                    ctx.wait(0.55)
+                    after = ctx.shot(refresh=True)
+                    if not march_panel_open(after) and not is_search_panel_really_open(
+                        after, matcher
+                    ):
+                        ctx.log(
+                            "Coleta: painel 'Novas tropas' fechado pelo X do cabeçalho."
+                        )
+                        return
+                    shot = after
+            except Exception as exc:
+                ctx.log(f"Coleta: X do painel 'Novas tropas' falhou ({exc}).")
+
+        # 3) Detectores genéricos já existentes (X por forma/vermelho/clear_ui).
         try:
             from src.vision.close_button import find_close_button
 
